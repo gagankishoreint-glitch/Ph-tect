@@ -5,10 +5,25 @@
 [![Course Project](https://img.shields.io/badge/Course-Computer%20Networks-red.svg)](#computer-networks-foundation)
 [![AI Architecture](https://img.shields.io/badge/AI-Dual%20ML%20Engine-brightgreen.svg)](#dual-ai-architecture)
 
-> **Author:** Gagan Kishore ([@gagankishoreint-glitch](https://github.com/gagankishoreint-glitch))  
+> **Authors:** Gagan Kishore ([@gagankishoreint-glitch](https://github.com/gagankishoreint-glitch)) & Akshat Dubey
 > **Course:** Computer Networks  
 > **Repository:** [https://github.com/gagankishoreint-glitch/Ph-tect](https://github.com/gagankishoreint-glitch/Ph-tect)  
 > **Project Title:** *Phishing Attack Detection and Prevention Tool: Develop a tool capable of detecting and preventing phishing attacks by analyzing URLs, email headers, and content for malicious intent.*
+
+---
+
+## 🎬 Demo Video — Ph-tect Guard walkthrough & how to test
+
+<video src="docs/demo-walkthrough.mp4" controls poster="docs/demo-poster.jpg" width="920"></video>
+
+▶️ **[Watch / download the narrated demo (MP4, 3:52)](docs/demo-walkthrough.mp4)** · poster: `docs/demo-poster.jpg` · GIF preview: `docs/demo-preview.gif`
+
+The video covers: starting the server, loading the extension, the webmail sentinel
+catching a PayPal phish and a no-link CEO-fraud (BEC) email inside the demo inbox,
+the forced-attention click warning, the cloned-login page banner, the full-page
+warning interstitial — and the exact commands to verify everything yourself.
+No Gmail account needed: the server ships safe simulations at `/demo/inbox`
+and `/demo/fake-login`.
 
 ---
 
@@ -103,8 +118,11 @@ Ph-tect bridges detection and network defense by generating one-click prevention
    - Chrome `declarativeNetRequest` rules (JSON) generated from your own high-risk scans (or explicit POST targets; `?demo=1` for samples).
 6. **STIX 2.1 Bundle (`/export/stix`):**
    - Shareable indicator bundle for other defenders / threat-intel platforms.
-7. **Browser Extension (`browser-extension/`):**
-   - Chromium Manifest v3 extension: right-click any link for analysis, and **critical domains (score ≥ 80) are hard-blocked at click-time** via dynamic `declarativeNetRequest` rules. Server URL is configurable in the popup (default `http://localhost:5000`).
+7. **Browser Extension — Ph-tect Guard v3 (`browser-extension/`):**
+   - **Webmail sentinel:** on Gmail/Outlook/Yahoo/Proton it reads the *opened* email (sender, subject, body, link hrefs) straight from the page and injects a fused ML + BEC + per-link verdict banner **before you can act on it**; risky links are badged and their clicks intercepted with a forced-attention warning that reveals the real destination.
+   - **Page sentinel:** detects credential-harvesting pages from DOM structure (password form + brand on the wrong domain, cross-domain form posts) and warns *before you type*; outbound links are batch-scored and click-guarded.
+   - **Click-time interstitial:** CRITICAL hosts are redirected by `declarativeNetRequest` to a full-page warning (acknowledgement + 5 s delay to proceed; hard block when site access isn't granted). Instant offline heuristics cover lookalikes/`@`-tricks/IP hosts when the server is down.
+   - **Privacy-first:** MV3 least-privilege (all-sites access is an *optional* runtime permission), only the opened message / checked links go to *your* server, and `/api/extension/*` stores nothing. See `browser-extension/README.md`.
 
 ---
 
@@ -144,7 +162,8 @@ Ph-tect/
 ├── bec_analyzer.py             # BEC & payment-fraud intent engine
 ├── security_utils.py           # SSRF guard + safe fetcher for attacker-controlled URLs
 ├── tests/                      # pytest regression suite (adversarial + API tests)
-├── browser-extension/          # Chromium Manifest v3 browser extension (click-time blocking)
+├── browser-extension/          # Ph-tect Guard v3 — webmail + page sentinel (MV3)
+├── docs/                       # Demo video, poster and GIF for this README
 ├── templates/                  # Web dashboard UI templates
 ├── static/                     # CSS stylesheets, JavaScript, and branding
 └── test_samples/               # Verified evaluation & demo test cases
@@ -266,9 +285,9 @@ See `AUDIT_AND_ROADMAP.md` for the full pre-upgrade forensic audit and the resea
 
 ---
 
-## 👤 Author
+## 👥 Authors
 
-Developed by **Gagan Kishore** for the **Computer Networks** course.  
+Developed by **Gagan Kishore** and **Akshat Dubey** for the **Computer Networks** course.  
 - GitHub: [@gagankishoreint-glitch](https://github.com/gagankishoreint-glitch)  
 - Repository: [Ph-tect](https://github.com/gagankishoreint-glitch/Ph-tect)  
 - License: MIT License

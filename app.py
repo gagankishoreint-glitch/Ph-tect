@@ -968,6 +968,206 @@ def api_ml_url_predict():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+
+# ============================================
+# BROWSER EXTENSION API (Ph-tect Guard v3)
+# Privacy contract: these endpoints analyse what the extension sends
+# (one opened email / one page's link list) and return a verdict.
+# Email bodies and page text are NEVER written to scan history.
+# ============================================
+
+def _ext_level(score):
+    return ('CRITICAL' if score >= 80 else 'HIGH RISK' if score >= 60 else
+            'MEDIUM' if score >= 40 else 'LOW' if score >= 20 else 'SAFE')
+
+
+def _ext_link_verdict(url):
+    """Fast ML + identity verdict for one URL (no network probing)."""
+    url = str(url or '').strip()[:2000]
+    if not url.startswith(('http://', 'https://')):
+        url = 'https://' + url
+    identity = analyze_identity(url)
+    ml_prob, _conf, ml_factors, _f = url_ml_model.predict(url)
+    score, reasons = 0, []
+    if identity['score']:
+        score = max(score, identity['score'])
+        reasons.extend(identity['signals'][:2])
+    if ml_prob >= 60:
+        score = max(score, round(ml_prob * 0.9))
+        reasons.extend(ml_factors[:2])
+    elif ml_prob >= 40:
+        score = max(score, round(ml_prob * 0.6))
+    return {'url': url, 'score': min(score, 100), 'level': _ext_level(min(score, 100)),
+            'ml_probability': ml_prob, 'identity_score': identity['score'],
+            'reasons': list(dict.fromkeys(reasons))[:4]}
+
+
+@app.route('/api/extension/link-check', methods=['POST'])
+@limiter.limit('300 per hour', override_defaults=True)
+def ext_link_check():
+    """Batch-score up to 50 links found on a page (extension page guard)."""
+    try:
+        d = json_body()
+        if d is None:
+            return invalid_json()
+        urls = d.get('urls', [])
+        if not isinstance(urls, list):
+            return jsonify({'success': False, 'error': 'Provide urls as a list'}), 400
+        results = []
+        for raw in urls[:50]:
+            u = str(raw or '').strip()
+            if u.startswith(('http://', 'https://')):
+                results.append(_ext_link_verdict(u))
+        return jsonify({'success': True, 'results': results})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/extension/email-check', methods=['POST'])
+@limiter.limit('300 per hour', override_defaults=True)
+def ext_email_check():
+    """Verdict for ONE opened webmail message read from the page DOM.
+
+    The extension sends only the opened message (sender/subject/body/links).
+    Nothing is persisted server-side by this endpoint.
+    """
+    try:
+        d = json_body()
+        if d is None:
+            return invalid_json()
+        sender = str(d.get('sender', '') or '').strip()[:300] or 'unknown'
+        subject = str(d.get('subject', '') or '').strip()[:300]
+        body = str(d.get('body', '') or '').strip()[:10000]
+        if not subject and not body:
+            return jsonify({'success': False, 'error': 'Provide subject or body'}), 400
+
+        score, reasons, ml_prob, ml_conf, _urls, bec = analyze_email(subject, sender, body)
+        reasons = list(reasons)
+
+        # Display-name spoofing: "PayPal Security <x@random.xyz>"
+        from identity import OFFICIAL_DOMAINS, registrable_domain
+        m = re.search(r'[\w.+-]+@([\w-]+(?:\.[\w-]+)+)', sender)
+        sender_domain = registrable_domain(m.group(1).lower()) if m else ''
+        display = re.sub(r'<[^>]*>', '', sender).lower()
+        for brand, officials in OFFICIAL_DOMAINS.items():
+            if brand in display and sender_domain and sender_domain not in officials:
+                score = max(score, 70)
+                reasons.append(f"Sender name claims '{brand}' but the address domain is {sender_domain}")
+                break
+
+        # Per-link verdicts for the actual anchor hrefs seen in the DOM
+        link_verdicts, worst = [], 0
+        for item in (d.get('links') or [])[:25]:
+            if isinstance(item, dict):
+                href, text = str(item.get('href', '')), str(item.get('text', ''))[:120]
+            else:
+                href, text = str(item), ''
+            href = href.strip()
+            if not href.startswith(('http://', 'https://')):
+                continue
+            v = _ext_link_verdict(href)
+            # Anchor-text deception: text shows a trusted domain, href goes elsewhere
+            tm = re.search(r'([a-z0-9-]+(?:\.[a-z0-9-]+)+)', text.lower())
+            if tm and re.search(r'\.[a-z]{2,}$', tm.group(1)) and registrable_domain(tm.group(1)) != registrable_domain(urlparse(href).hostname or ''):
+                v['score'] = max(v['score'], 75)
+                v['level'] = _ext_level(v['score'])
+                v['reasons'].append(f"Link text shows {tm.group(1)} but really goes to {urlparse(href).hostname}")
+            v['text'] = text
+            worst = max(worst, v['score'])
+            link_verdicts.append(v)
+        if worst >= 80:
+            score = max(score, 80)
+            reasons.append('Contains a link classified CRITICAL by URL AI/identity')
+        elif worst >= 60:
+            score = max(score, 65)
+            reasons.append('Contains a high-risk link')
+
+        score = min(score, 100)
+        verdict = 'PHISHING' if score >= 60 else 'SUSPICIOUS' if score >= 35 else 'SAFE'
+        recommendation = (
+            'Do not click links or open attachments in this email. Verify via the official app/website typed by hand.'
+            if verdict == 'PHISHING' else
+            'Be careful: double-check the sender address and hover every link before clicking.'
+            if verdict == 'SUSPICIOUS' else
+            'No strong phishing signals found. Stay alert for unexpected requests.')
+        return jsonify({'success': True, 'danger_score': score, 'risk_level': _ext_level(score),
+                        'verdict': verdict, 'reasons': list(dict.fromkeys(reasons))[:8],
+                        'ml_probability': ml_prob, 'ml_confidence': ml_conf,
+                        'bec_score': bec['score'], 'bec_level': bec['level'],
+                        'link_verdicts': link_verdicts, 'recommendation': recommendation,
+                        'stored': False})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/extension/page-check', methods=['POST'])
+@limiter.limit('300 per hour', override_defaults=True)
+def ext_page_check():
+    """Verdict for the page the user is ABOUT to interact with.
+
+    Combines URL ML/identity with DOM signals collected by the content
+    script (password forms, brand presentation, form destinations) so a
+    cloned login page is caught before credentials are typed.
+    """
+    try:
+        d = json_body()
+        if d is None:
+            return invalid_json()
+        url = str(d.get('url', '') or '').strip()[:2000]
+        if not url:
+            return jsonify({'success': False, 'error': 'Provide a URL'}), 400
+        if not url.startswith(('http://', 'https://')):
+            url = 'https://' + url
+        signals = d.get('signals') if isinstance(d.get('signals'), dict) else d
+        title = str(d.get('title', '') or '')[:200].lower()
+
+        base = _ext_link_verdict(url)
+        score, reasons = base['score'], list(base['reasons'])
+        from identity import OFFICIAL_DOMAINS, registrable_domain
+        page_host = registrable_domain(urlparse(url).hostname or '')
+        has_password = bool(signals.get('has_password_form'))
+        form_host = registrable_domain(str(signals.get('form_action_host', '') or '').lower())
+        brands = [str(b).lower()[:40] for b in (signals.get('brand_mentions') or [])][:10]
+
+        for brand in brands:
+            officials = OFFICIAL_DOMAINS.get(brand)
+            if officials and page_host not in officials and has_password:
+                score = max(score, 85)
+                reasons.insert(0, f"Page presents '{brand}' branding and asks for a password, "
+                                  f"but it is on {page_host} — not an official {brand} domain")
+            elif officials and page_host not in officials and brand in title:
+                score = max(score, 55)
+                reasons.append(f"Page title/branding mentions '{brand}' on a non-official domain ({page_host})")
+        if has_password and form_host and form_host != page_host:
+            score = max(score, 75)
+            reasons.append(f"Password form submits to a different domain ({form_host})")
+        if has_password and url.startswith('http://'):
+            score = max(score, 70)
+            reasons.append('Password is requested over unencrypted HTTP')
+
+        score = min(score, 100)
+        action = 'block' if score >= 80 else 'warn' if score >= 50 else 'allow'
+        return jsonify({'success': True, 'url': url, 'danger_score': score,
+                        'risk_level': _ext_level(score), 'action': action,
+                        'ml_probability': base['ml_probability'],
+                        'identity_score': base['identity_score'],
+                        'reasons': list(dict.fromkeys(reasons))[:8], 'stored': False})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ============================================
+# DEMO PAGES (safe simulations for testing the extension & dashboard)
+# ============================================
+@app.route('/demo/inbox')
+def demo_inbox():
+    return render_template('demo_inbox.html')
+
+
+@app.route('/demo/fake-login')
+def demo_fake_login():
+    return render_template('demo_login.html')
+
 @app.route('/export/dns-sinkhole', methods=['GET', 'POST'])
 def export_dns_sinkhole():
     """Download DNS Sinkhole blocklist (Pi-hole / Unbound format)"""

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ph-tect Demo Inbox — safe webmail simulation</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: 'Segoe UI', Arial, sans-serif; background:#f6f8fc; color:#1f2430; }
+  header { background:#0b1220; color:#fff; padding:14px 22px; display:flex; justify-content:space-between; align-items:center; }
+  header b { font-size:18px; }
+  .sim { background:#f59e0b; color:#111; font-size:12px; font-weight:700; padding:3px 10px; border-radius:999px; }
+  .wrap { display:flex; max-width:1150px; margin:18px auto; gap:16px; padding:0 14px; }
+  .list { width:340px; background:#fff; border-radius:14px; box-shadow:0 2px 14px rgba(15,23,42,.08); overflow:hidden; }
+  .list h3 { margin:0; padding:14px 16px; border-bottom:1px solid #e5e9f2; font-size:14px; color:#475069; }
+  .msg { padding:13px 16px; border-bottom:1px solid #eef1f7; cursor:pointer; }
+  .msg:hover { background:#f2f6ff; }
+  .msg.active { background:#e8f0fe; }
+  .msg .from { font-weight:600; font-size:14px; }
+  .msg .subj { font-size:13px; color:#3c4457; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .msg .snip { font-size:12px; color:#7a8296; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .view { flex:1; background:#fff; border-radius:14px; box-shadow:0 2px 14px rgba(15,23,42,.08); padding:22px 26px; min-height:420px; }
+  .view h2.hP { margin:4px 0 12px; font-size:21px; }
+  .iw { font-size:14px; color:#20242e; margin:0 0 2px; }
+  .go { color:#6b7280; font-size:12.5px; }
+  .meta { color:#8a91a3; font-size:12px; margin-bottom:16px; }
+  .a3s { font-size:14.5px; line-height:1.65; color:#262b36; }
+  .a3s a { color:#1a56db; }
+  .hint { max-width:1150px; margin:0 auto 26px; padding:0 14px; font-size:13px; color:#5b6474; }
+  .btn { display:inline-block; background:#1a56db; color:#fff !important; padding:9px 18px; border-radius:8px; text-decoration:none; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <b>✉️ DemoMail</b>
+  <span class="sim">TRAINING SIMULATION — no real mail, links are inert examples</span>
+</header>
+
+<div class="wrap">
+  <div class="list">
+    <h3>Inbox (3)</h3>
+    <div class="msg" data-open="m1"><div class="from">GitHub</div><div class="subj">[Ph-tect] Pull request merged</div><div class="snip">Your pull request was successfully merged…</div></div>
+    <div class="msg" data-open="m2"><div class="from">PayPal Security</div><div class="subj">URGENT: Your account has been limited</div><div class="snip">Verify your identity within 24 hours or…</div></div>
+    <div class="msg" data-open="m3"><div class="from">CEO Office</div><div class="subj">Quick confidential task</div><div class="snip">I need you to process a wire transfer today…</div></div>
+  </div>
+
+  <div class="view" id="viewer">
+    <p style="color:#7a8296">← Open an email. If the <b>Ph-tect Guard</b> extension is installed, it reads
+    this message from the page and shows its verdict banner before you can click anything.</p>
+  </div>
+</div>
+
+<!-- Message store (rendered like a webmail client renders an opened message) -->
+<template id="m1">
+  <h2 class="hP">[Ph-tect] Pull request merged: master upgrade</h2>
+  <h3 class="iw"><span class="gD" name="GitHub" email="notifications@github.com">GitHub</span>
+  <span class="go">&lt;notifications@github.com&gt;</span></h3>
+  <div class="meta">to me · 9:41 AM</div>
+  <div class="a3s">
+    <p>Your pull request <b>#1 Ph-tect Master</b> was successfully merged into <code>main</code>.</p>
+    <p><a href="https://github.com/gagankishoreint-glitch/Ph-tect/pull/1">View the pull request on github.com</a></p>
+    <p style="color:#6b7280;font-size:12px">You are receiving this because you authored the thread.</p>
+  </div>
+</template>
+
+<template id="m2">
+  <h2 class="hP">URGENT: Your PayPal account has been limited — verify now</h2>
+  <h3 class="iw"><span class="gD" name="PayPal Security" email="security@paypal-secure-alerts.xyz">PayPal Security</span>
+  <span class="go">&lt;security@paypal-secure-alerts.xyz&gt;</span></h3>
+  <div class="meta">to me · 8:02 AM</div>
+  <div class="a3s">
+    <p><b>Dear Customer,</b></p>
+    <p>We detected unusual activity and your account has been <b>suspended</b>. You must confirm your
+    password and billing details <b>within 24 hours</b> or your account will be permanently closed.</p>
+    <p><a class="btn" href="http://paypal-verify.xyz/login">Verify Account (www.paypal.com)</a></p>
+    <p style="color:#6b7280;font-size:12px">PayPal Security Team — do not reply to this email.</p>
+  </div>
+</template>
+
+<template id="m3">
+  <h2 class="hP">Quick confidential task</h2>
+  <h3 class="iw"><span class="gD" name="CEO John Smith" email="ceo.john.smith.company@gmail.com">CEO John Smith</span>
+  <span class="go">&lt;ceo.john.smith.company@gmail.com&gt;</span></h3>
+  <div class="meta">to me · 7:15 AM</div>
+  <div class="a3s">
+    <p>Hi, I need you to process an urgent wire transfer today for a confidential acquisition.
+    Keep this between us for now — do not call me, I am in meetings all day and can't talk.
+    Reply with your availability and I will send the updated bank details.</p>
+    <p>— John Smith, CEO (sent from my phone)</p>
+  </div>
+</template>
+
+<p class="hint">🛡️ Part of <b>Ph-tect</b> — Computer Networks course project by Gagan Kishore &amp; Akshat Dubey.
+This page intentionally mimics webmail markup (subject <code>.hP</code>, sender <code>.gD</code>, body <code>.a3s</code>)
+so the same extension code that protects Gmail can be demonstrated and tested locally.</p>
+
+<script>
+  const viewer = document.getElementById('viewer');
+  document.querySelectorAll('.msg').forEach(el => {
+    el.addEventListener('click', () => {
+      document.querySelectorAll('.msg').forEach(m => m.classList.remove('active'));
+      el.classList.add('active');
+      viewer.innerHTML = '';
+      viewer.appendChild(document.getElementById(el.dataset.open).content.cloneNode(true));
+    });
+  });
+</script>
+</body>
+</html>
