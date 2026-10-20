@@ -58,6 +58,8 @@ logs/
 # Analysis files
 *.txt
 !requirements.txt
+!requirements-dev.txt
+!runtime.txt
 !examples/*.txt
 
 # Deployment
