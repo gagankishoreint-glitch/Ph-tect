@@ -1,0 +1,142 @@
+{
+  "model": "ph-tect-email-lr-v3",
+  "trained_at": "2026-10-20T14:27:39.314885+00:00",
+  "training_seconds": 119.0,
+  "data": {
+    "corpora": [
+      "CEAS-08",
+      "Enron",
+      "Ling-Spam",
+      "Nazario-Phishing",
+      "Nigerian-Fraud",
+      "SpamAssassin",
+      "UCI-SMS"
+    ],
+    "messages_unique": 84181,
+    "train": 71553,
+    "test": 12628,
+    "max_chars_per_message": 3500
+  },
+  "evaluation": {
+    "protocol": "Stratified hold-out after exact-duplicate removal by normalised message hash; threshold 0.5",
+    "accuracy": 0.9884,
+    "balanced_accuracy": 0.9884,
+    "precision_phishing": 0.9875,
+    "recall_phishing": 0.9883,
+    "f1_phishing": 0.9879,
+    "confusion_matrix": [
+      [
+        6495,
+        76
+      ],
+      [
+        71,
+        5986
+      ]
+    ],
+    "support": 12628,
+    "roc_auc": 0.9993,
+    "by_source": {
+      "CEAS-08": {
+        "accuracy": 0.993,
+        "balanced_accuracy": 0.9928,
+        "precision_phishing": 0.9898,
+        "recall_phishing": 0.9968,
+        "f1_phishing": 0.9933,
+        "confusion_matrix": [
+          [
+            2550,
+            29
+          ],
+          [
+            9,
+            2814
+          ]
+        ],
+        "support": 5402,
+        "roc_auc": 0.9998
+      },
+      "Enron": {
+        "accuracy": 0.9882,
+        "balanced_accuracy": 0.988,
+        "precision_phishing": 0.9894,
+        "recall_phishing": 0.9851,
+        "f1_phishing": 0.9873,
+        "confusion_matrix": [
+          [
+            2366,
+            22
+          ],
+          [
+            31,
+            2055
+          ]
+        ],
+        "support": 4474,
+        "roc_auc": 0.9992
+      },
+      "Ling-Spam": {
+        "accuracy": 0.9837,
+        "balanced_accuracy": 0.9651,
+        "precision_phishing": 0.9733,
+        "recall_phishing": 0.9359,
+        "f1_phishing": 0.9542,
+        "confusion_matrix": [
+          [
+            349,
+            2
+          ],
+          [
+            5,
+            73
+          ]
+        ],
+        "support": 429,
+        "roc_auc": 0.999
+      },
+      "SpamAssassin": {
+        "accuracy": 0.9856,
+        "balanced_accuracy": 0.9773,
+        "precision_phishing": 0.9913,
+        "recall_phishing": 0.958,
+        "f1_phishing": 0.9744,
+        "confusion_matrix": [
+          [
+            596,
+            2
+          ],
+          [
+            10,
+            228
+          ]
+        ],
+        "support": 836,
+        "roc_auc": 0.9992
+      },
+      "UCI-SMS": {
+        "accuracy": 0.9592,
+        "balanced_accuracy": 0.9364,
+        "precision_phishing": 0.819,
+        "recall_phishing": 0.9048,
+        "f1_phishing": 0.8597,
+        "confusion_matrix": [
+          [
+            634,
+            21
+          ],
+          [
+            10,
+            95
+          ]
+        ],
+        "support": 760,
+        "roc_auc": 0.9757
+      }
+    }
+  },
+  "known_limits": [
+    "Pooled hold-out is optimistic vs a brand-new corpus: in controlled experiments, training without CEAS-08 and testing on it gave ~0.91 accuracy and without Enron ~0.82 (domain shift).",
+    "Corpora are historic (2001-2008 era + Nazario/Nigerian sets); modern AI-written BEC is handled by bec_analyzer/header/identity signals.",
+    "Label 1 mixes phishing, spam and fraud (the corpora's own labels)."
+  ]
+}

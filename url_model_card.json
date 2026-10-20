@@ -1,0 +1,125 @@
+{
+  "model": "ph-tect-url-ensemble-v3",
+  "trained_at": "2026-10-20T14:25:31.498275+00:00",
+  "training_seconds": 38.8,
+  "data": {
+    "corpora": [
+      "Kaggle Phishing Site URLs (549,346 rows)",
+      "URL-Phish (116,600 rows)",
+      "Ph-tect curated adversarial/anchor set (train only)"
+    ],
+    "balanced_pool": 90000,
+    "train": 72135,
+    "test": 17865,
+    "cap_per_registrable_domain": 8
+  },
+  "evaluation": {
+    "protocol": "GroupShuffleSplit by registrable domain (0 shared domains), balanced classes, threshold 0.5",
+    "weights": {
+      "structured": 0.4,
+      "text": 0.6
+    },
+    "structured_only": {
+      "accuracy": 0.8766,
+      "balanced_accuracy": 0.8766,
+      "precision_phishing": 0.8876,
+      "recall_phishing": 0.8625,
+      "f1_phishing": 0.8749,
+      "confusion_matrix": [
+        [
+          7952,
+          976
+        ],
+        [
+          1229,
+          7708
+        ]
+      ],
+      "support": 17865,
+      "roc_auc": 0.9457
+    },
+    "text_only": {
+      "accuracy": 0.9371,
+      "balanced_accuracy": 0.9371,
+      "precision_phishing": 0.9526,
+      "recall_phishing": 0.92,
+      "f1_phishing": 0.936,
+      "confusion_matrix": [
+        [
+          8519,
+          409
+        ],
+        [
+          715,
+          8222
+        ]
+      ],
+      "support": 17865,
+      "roc_auc": 0.9837
+    },
+    "ensemble": {
+      "accuracy": 0.9491,
+      "balanced_accuracy": 0.9491,
+      "precision_phishing": 0.9673,
+      "recall_phishing": 0.9296,
+      "f1_phishing": 0.9481,
+      "confusion_matrix": [
+        [
+          8647,
+          281
+        ],
+        [
+          629,
+          8308
+        ]
+      ],
+      "support": 17865,
+      "roc_auc": 0.9862
+    },
+    "by_source": {
+      "kaggle_phishing_site_urls": {
+        "accuracy": 0.946,
+        "balanced_accuracy": 0.9478,
+        "precision_phishing": 0.9696,
+        "recall_phishing": 0.9331,
+        "f1_phishing": 0.951,
+        "confusion_matrix": [
+          [
+            6247,
+            243
+          ],
+          [
+            556,
+            7753
+          ]
+        ],
+        "support": 14799,
+        "roc_auc": 0.9848
+      },
+      "url_phish": {
+        "accuracy": 0.9638,
+        "balanced_accuracy": 0.9341,
+        "precision_phishing": 0.9359,
+        "recall_phishing": 0.8838,
+        "f1_phishing": 0.9091,
+        "confusion_matrix": [
+          [
+            2400,
+            38
+          ],
+          [
+            73,
+            555
+          ]
+        ],
+        "support": 3066,
+        "roc_auc": 0.9871
+      }
+    }
+  },
+  "known_limits": [
+    "URL-string evidence only; page content/AiTM/identity engines run alongside.",
+    "Character models can over-flag official brand roots; inference caps official domains via identity.py.",
+    "Corpora skew historic (PhishTank/Alexa era); refresh regularly."
+  ]
+}

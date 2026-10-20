@@ -60,14 +60,18 @@ def extract_url_features(url):
     if not url.startswith(('http://', 'https://')):
         url = 'http://' + url
 
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        # Dirty real-world URLs (e.g. stray brackets) must never crash extraction.
+        parsed = urlparse(url.replace('[', '%5B').replace(']', '%5D'))
     netloc = parsed.netloc.lower()
     path = parsed.path.lower()
     query = parsed.query.lower()
     full_url = url.lower()
 
-    # Hostname without port
-    host = netloc.split(':')[0]
+    # Hostname without userinfo/port
+    host = (parsed.hostname or '').lower()
 
     # Domain parts
     domain_parts = host.split('.')
@@ -77,9 +81,12 @@ def extract_url_features(url):
     # catches paypa1.com / g00gle.com / unicode lookalikes and apex
     # lookalikes, not only exact brand strings buried in subdomains.
     brand_spoofed = 0
+    identity_score = 0
     try:
         from identity import analyze_identity
-        if analyze_identity(url)["score"] >= 62:
+        _identity = analyze_identity(url)
+        identity_score = int(_identity["score"])
+        if identity_score >= 62:
             brand_spoofed = 1
     except Exception:
         if len(domain_parts) > 2:
@@ -115,7 +122,24 @@ def extract_url_features(url):
         'domain_entropy': calculate_entropy(host),
         'suspicious_tld': 1 if tld in SUSPICIOUS_TLDS else 0,
         'suspicious_keyword_count': kw_count,
-        'brand_spoofed': brand_spoofed
+        'brand_spoofed': brand_spoofed,
+        # --- v3 real-world features (appended; order preserved for FEATURE_NAMES) ---
+        'query_length': len(query),
+        'path_entropy': calculate_entropy(path),
+        'url_entropy': calculate_entropy(full_url),
+        'host_digit_ratio': round(sum(c.isdigit() for c in host) / max(len(host), 1), 3),
+        'host_vowel_ratio': round(sum(c in 'aeiou' for c in host) / max(sum(c.isalpha() for c in host), 1), 3),
+        'longest_label_length': max((len(x) for x in domain_parts), default=0),
+        'label_count': len(domain_parts),
+        'has_punycode': 1 if 'xn--' in host else 0,
+        'has_userinfo': 1 if '@' in netloc else 0,
+        'is_shortener': 1 if host in {'bit.ly', 'tinyurl.com', 't.co', 'goo.gl', 'ow.ly', 'is.gd', 'buff.ly', 'rebrand.ly', 'cutt.ly', 'rb.gy'} else 0,
+        'trusted_platform': 1 if any(host == d or host.endswith('.' + d) for d in ('github.io', 'gitlab.io', 's3.amazonaws.com', 'storage.googleapis.com', 'firebaseapp.com', 'web.app', 'pages.dev', 'vercel.app', 'netlify.app', 'azurewebsites.net', 'docs.google.com', 'sites.google.com', 'wixsite.com')) else 0,
+        'identity_score': identity_score,
+        'brand_in_path': 1 if any(b in path or b in query for b in POPULAR_BRANDS) and not any(b == (domain_parts[-2] if len(domain_parts) > 1 else '') for b in POPULAR_BRANDS if b in path or b in query) else 0,
+        'suspicious_extension': 1 if path.rsplit('.', 1)[-1] in {'php', 'asp', 'aspx', 'jsp', 'cgi', 'exe', 'zip', 'rar', 'scr'} and '.' in path.rsplit('/', 1)[-1] else 0,
+        'double_slash_path': 1 if '//' in path else 0,
+        'hex_path_ratio': round(len(re.findall(r'[0-9a-f]{12,}', path)) , 3),
     }
 
     return features
@@ -126,5 +150,9 @@ FEATURE_NAMES = [
     'count_hyphens', 'count_underscores', 'count_slashes', 'count_question',
     'count_equal', 'count_at', 'count_percent', 'subdomain_depth',
     'is_ip', 'has_https', 'digit_ratio', 'domain_entropy',
-    'suspicious_tld', 'suspicious_keyword_count', 'brand_spoofed'
+    'suspicious_tld', 'suspicious_keyword_count', 'brand_spoofed',
+    'query_length', 'path_entropy', 'url_entropy', 'host_digit_ratio',
+    'host_vowel_ratio', 'longest_label_length', 'label_count', 'has_punycode',
+    'has_userinfo', 'is_shortener', 'trusted_platform', 'identity_score',
+    'brand_in_path', 'suspicious_extension', 'double_slash_path', 'hex_path_ratio'
 ]
