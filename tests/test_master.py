@@ -280,3 +280,76 @@ def test_quick_check_flags_homoglyph_without_network_dependence(client):
     assert r.status_code == 200
     data = r.get_json()
     assert data["risk_score"] >= 50 and data["identity_score"] >= 80
+
+
+# ------------------------------------------------------- v3 real-world ML
+@pytest.fixture(scope="module")
+def url_model():
+    from url_ml_model import URLPhishingMLModel
+    return URLPhishingMLModel()
+
+
+@pytest.fixture(scope="module")
+def email_model():
+    from ml_model import PhishingMLModel
+    return PhishingMLModel()
+
+
+def test_url_features_v3_shape_and_dirty_urls():
+    from url_features import extract_url_features, FEATURE_NAMES
+    assert len(FEATURE_NAMES) == 35
+    # Dirty real-world URLs found in the 549k corpus must never crash us.
+    for dirty in ("http://[::1/bad-bracket", "http://exa mple.com/%zz",
+                  "http://a..b..com/x", ""):
+        feats = extract_url_features(dirty)
+        assert set(FEATURE_NAMES) <= set(feats)
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com",
+    "https://www.paypal.com/signin",
+    "https://accounts.google.com/signin",
+])
+def test_url_ensemble_official_domains_stay_low(url_model, url):
+    prob, _conf, _factors, feats = url_model.predict(url)
+    assert prob <= 15, feats  # official-domain false-positive guard
+    assert "ensemble_struct_prob" in feats and "ensemble_text_prob" in feats
+
+
+@pytest.mark.parametrize("url", [
+    "https://paypa1.com/login",
+    "https://g00gle.com/accounts",
+    "http://paypal-verification-secure-portal.com/login",
+    "http://198.51.100.12/account/update-billing",
+])
+def test_url_ensemble_flags_realistic_phish(url_model, url):
+    prob, _conf, _factors, _feats = url_model.predict(url)
+    assert prob >= 90
+
+
+def test_email_model_v3_separates_phish_from_ham(email_model):
+    phish, _ = email_model.predict(
+        "URGENT: account suspended",
+        "Your PayPal account has been suspended. Click here to verify immediately.")
+    ham, _ = email_model.predict("Lunch tomorrow?", "Are we still on for lunch at noon?")
+    assert phish >= 90 and ham <= 20
+
+
+def test_firewall_export_lists_domain_indicators():
+    out = PreventionExporter().generate_firewall_rules(
+        ["http://evil-one.xyz/login", "http://185.220.101.5/x"])
+    assert "#   domain: evil-one.xyz" in out          # never silently dropped
+    assert "-d 185.220.101.5" in out                  # IP literal becomes a rule
+
+
+def test_model_cards_report_90_percent_plus():
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with open(os.path.join(root, "url_model_card.json"), encoding="utf-8") as fh:
+        url_card = json.load(fh)
+    with open(os.path.join(root, "email_model_card.json"), encoding="utf-8") as fh:
+        email_card = json.load(fh)
+    # URL: domain-grouped hold-out (unseen domains). Email: stratified hold-out.
+    assert url_card["evaluation"]["ensemble"]["accuracy"] >= 0.90
+    assert email_card["evaluation"]["accuracy"] >= 0.90
+    assert url_card["data"]["balanced_pool"] >= 50000
+    assert email_card["data"]["messages_unique"] >= 50000

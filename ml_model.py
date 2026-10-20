@@ -4,9 +4,10 @@ Phishing ML Model
 Loads the trained scikit-learn pipeline and exposes the same
 interface as the old PhishingMLModel so app.py needs minimal changes.
 
-The model was trained on 5,572 real emails (UCI/Kaggle spam dataset)
-using TF-IDF vectorization + Logistic Regression.
-Accuracy: 98% | Mean F1: 0.925
+v3 model: word+char TF-IDF + Logistic Regression trained on ~84k
+deduplicated real messages (CEAS-08, Enron, Ling-Spam, Nazario phishing,
+Nigerian Fraud, SpamAssassin, UCI SMS).  See email_model_card.json for the
+evaluated metrics and honest cross-corpus limits.
 """
 
 import joblib
@@ -59,7 +60,7 @@ class PhishingMLModel:
             return self._fallback(subject, body)
 
         # Combine subject and body — the model was trained on full email text
-        text = f"{subject} {body}".strip()
+        text = f"{subject} {body}".strip()[:6000]  # cap: training used 3500 chars
 
         try:
             prob = self.pipeline.predict_proba([text])[0][1]  # probability of phishing

@@ -117,14 +117,22 @@ class PreventionExporter:
         return "\n".join(lines)
 
     def generate_firewall_rules(self, items):
-        """Generate Linux iptables / UFW firewall drop rules"""
-        _, ips = self.extract_indicators(items)
+        """Generate Linux iptables / UFW firewall drop rules.
+
+        iptables rules are emitted only for IP-literal indicators. Domain
+        indicators are listed as comments on purpose: converting them to IPs
+        here would require trusting live DNS at export time (the DNS
+        sinkhole/hosts exports are the right place to block domains).
+        """
+        domains, ips = self.extract_indicators(items)
         now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         lines = [
             "#!/bin/bash",
             f"# Ph-tect Automated Firewall Drop Script",
             f"# Generated on: {now}",
             f"# Total Blocked IP Endpoints: {len(ips)}",
+            f"# Domain indicators (block via the DNS sinkhole/hosts export): {len(domains)}",
+        ] + [f"#   domain: {d}" for d in domains] + [
             "set -e\n"
         ]
         for ip in ips:

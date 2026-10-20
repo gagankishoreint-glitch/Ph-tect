@@ -107,7 +107,7 @@ def analyze_identity(url):
     registrable_domain, decoded_host, skeleton_apex, brands_detected.
     """
     result = {"score": 0, "level": "ok", "signals": [], "registrable_domain": "",
-              "decoded_host": "", "skeleton_apex": "", "brands_detected": []}
+              "decoded_host": "", "skeleton_apex": "", "brands_detected": [], "official_domain": False}
     if not url:
         return result
     raw = url.strip()
@@ -128,7 +128,8 @@ def analyze_identity(url):
     subdomain_labels = decoded_labels[: -(len(apex.split(".")))] if len(labels) > len(apex.split(".")) else []
     path_q = f"{parsed.path}?{parsed.query}".lower()
 
-    result.update({"registrable_domain": apex, "decoded_host": decoded_host, "skeleton_apex": skel_apex})
+    result.update({"registrable_domain": apex, "decoded_host": decoded_host, "skeleton_apex": skel_apex,
+                   "official_domain": any(apex in v for v in OFFICIAL_DOMAINS.values())})
     score, signals, brands = 0, result["signals"], result["brands_detected"]
 
     def flag(points, message, brand=None):

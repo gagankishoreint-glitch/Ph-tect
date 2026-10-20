@@ -8,6 +8,14 @@
 > adversarial regression tests in CI; 100k-scale nightly retraining remains future work) have been
 > **implemented and verified** — 37 pytest regressions pass. All P0/P1 items below are fixed unless
 > called out as future work in the README's *Known limitations*.
+>
+> **🎯 v3 real-world ML follow-up (2026-10-20):** both models were retrained on large public corpora.
+> URL: 622,375 deduplicated Kaggle + URL-Phish URLs, structured+character ensemble, **94.91% accuracy
+> / 0.948 F1 on a registrable-domain-grouped hold-out with zero shared domains** (94.33% on a second
+> 20k fresh-domain check). Email: 84,181 deduplicated CEAS-08/Enron/Ling/Nazario/Nigerian/SpamAssassin/
+> SMS messages, **98.84% pooled hold-out accuracy**, with cross-corpus domain-shift limits explicitly
+> measured (81.9–92.9%; unseen Nazario text-only recall 43.3%). See `MODEL_EVALUATION.md` and the two
+> JSON model cards. Full pytest + gunicorn live smoke verification was repeated after replacement.
 
 > **Date:** 2026-10-20 · **Scope:** every file in the repo (45 files) · **Method:** installed the exact
 > `requirements.txt` in a clean venv (Python 3.11.2), retrained both ML models from scratch, booted the

@@ -65,3 +65,6 @@ logs/
 # Ph-tect runtime artifacts
 scan_history.json
 feedback_corrections.jsonl
+
+# Downloaded training corpora (see fetch_datasets.py)
+data/raw/
