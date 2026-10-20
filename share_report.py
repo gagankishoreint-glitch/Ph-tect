@@ -6,9 +6,12 @@ Generate shareable report links and submit to threat databases
 import hashlib
 import json
 import os
+import re
 import datetime
 import base64
 from urllib.parse import quote
+
+_REPORT_ID_RE = re.compile(r'^[0-9a-f]{16,32}$')
 
 
 class ShareReport:
@@ -52,7 +55,12 @@ class ShareReport:
     
     def get_report(self, report_id):
         """Retrieve a shared report"""
+        if not report_id or not _REPORT_ID_RE.match(str(report_id)):
+            return {'success': False, 'error': 'Invalid report id'}
         report_path = os.path.join(self.storage_dir, f'{report_id}.json')
+        # Defense-in-depth: resolved path must stay inside the storage dir
+        if os.path.commonpath([os.path.realpath(report_path), os.path.realpath(self.storage_dir)]) != os.path.realpath(self.storage_dir):
+            return {'success': False, 'error': 'Invalid report id'}
         
         if not os.path.exists(report_path):
             return {'success': False, 'error': 'Report not found or expired'}

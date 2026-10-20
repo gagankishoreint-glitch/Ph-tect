@@ -1,5 +1,19 @@
-// Popup script for Phishing Link Analyzer
-const API_BASE_URL = 'https://enterprise-phishing-detector.onrender.com';
+// Popup script for Ph-tect Link Analyzer v2
+const DEFAULT_API_BASE_URL = 'http://localhost:5000';
+let API_BASE_URL = DEFAULT_API_BASE_URL;
+
+async function loadApiBaseUrl() {
+  const data = await chrome.storage.local.get(['apiBaseUrl', 'autoBlock', 'blockedHosts']);
+  API_BASE_URL = (data.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
+  const input = document.getElementById('apiBaseUrl');
+  if (input) input.value = data.apiBaseUrl || '';
+  const toggle = document.getElementById('autoBlock');
+  if (toggle) toggle.checked = data.autoBlock !== false;
+  const blocked = Object.keys(data.blockedHosts || {});
+  const list = document.getElementById('blockedList');
+  if (list) list.textContent = blocked.length ? `⛔ Blocked: ${blocked.join(', ')}` : '';
+  return API_BASE_URL;
+}
 
 const urlInput = document.getElementById('urlInput');
 const analyzeBtn = document.getElementById('analyzeBtn');
@@ -9,6 +23,21 @@ const result = document.getElementById('result');
 const error = document.getElementById('error');
 
 document.addEventListener('DOMContentLoaded', async () => {
+  await loadApiBaseUrl();
+  const saveBtn = document.getElementById('saveSettingsBtn');
+  if (saveBtn) saveBtn.addEventListener('click', async () => {
+    const val = document.getElementById('apiBaseUrl').value.trim().replace(/\/+$/, '');
+    const autoBlock = document.getElementById('autoBlock').checked;
+    await chrome.storage.local.set({ apiBaseUrl: val || DEFAULT_API_BASE_URL, autoBlock });
+    API_BASE_URL = val || DEFAULT_API_BASE_URL;
+    document.getElementById('settingsStatus').textContent = '✅ Settings saved';
+  });
+  const clearBtn = document.getElementById('clearBlocksBtn');
+  if (clearBtn) clearBtn.addEventListener('click', async () => {
+    const res = await chrome.runtime.sendMessage({ action: 'clearBlocks' });
+    document.getElementById('blockedList').textContent = '';
+    document.getElementById('settingsStatus').textContent = `✅ Unblocked ${res?.cleared || 0} domain(s)`;
+  });
   const data = await chrome.storage.local.get(['currentUrl', 'result', 'analyzing']);
   if (data.analyzing) {
     showLoading();

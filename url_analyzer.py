@@ -13,6 +13,20 @@ from urllib.parse import urlparse, parse_qs, unquote
 import dns.resolver
 import whois
 
+try:
+    from security_utils import validate_public_url, safe_fetch_text
+except Exception:  # pragma: no cover - security_utils ships with the app
+    validate_public_url = None
+    safe_fetch_text = None
+
+
+def _ssrf_blocked(url):
+    """Return a reason string if this URL must not be fetched, else None."""
+    if validate_public_url is None:
+        return None
+    ok, reason, _h, _ips = validate_public_url(url)
+    return None if ok else reason
+
 # ============================================
 # DOMAIN INTELLIGENCE
 # ============================================
@@ -182,7 +196,12 @@ def analyze_ssl_certificate(url):
         # Remove port if present
         if ':' in hostname:
             hostname = hostname.split(':')[0]
-        
+
+        blocked = _ssrf_blocked(f"https://{hostname}/")
+        if blocked:
+            result['risk_factors'].append(f"TLS check skipped: {blocked}")
+            return result
+
         context = ssl.create_default_context()
         
         with socket.create_connection((hostname, 443), timeout=10) as sock:
@@ -311,8 +330,13 @@ def analyze_redirect_chain(url):
                 'domain': current_domain
             })
             
+            blocked = _ssrf_blocked(current_url)
+            if blocked:
+                result['risk_factors'].append(f"Redirect target not fetched: {blocked}")
+                break
+
             try:
-                response = requests.head(current_url, allow_redirects=False, 
+                response = requests.head(current_url, allow_redirects=False,
                                         timeout=10, headers=headers)
                 
                 if response.status_code in [301, 302, 303, 307, 308]:
@@ -485,9 +509,18 @@ def analyze_page_content(url):
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         }
         
-        response = requests.get(url, timeout=15, headers=headers, allow_redirects=True)
-        content = response.text.lower()
-        
+        if safe_fetch_text is not None:
+            fetched = safe_fetch_text(url, timeout=12, max_bytes=512_000, headers=headers)
+            if not fetched.get('success'):
+                result['risk_factors'].append(
+                    fetched.get('error') or "Could not connect to server")
+                return result
+            content = (fetched.get('text') or '').lower()
+            result['final_url'] = fetched.get('final_url', url)
+        else:
+            response = requests.get(url, timeout=15, headers=headers, allow_redirects=True)
+            content = response.text.lower()
+
         result['success'] = True
         
         # Check for login forms
@@ -535,8 +568,23 @@ def analyze_page_content(url):
         for brand in brands:
             brand_clean = brand.replace(' ', '')
             if brand in content and brand_clean not in domain:
+                result['brand_mismatch'] = True
                 result['risk_factors'].append(f"Page mentions '{brand}' but domain doesn't match")
                 break
+
+        # AiTM / reverse-proxy & cloned-login signals:
+        # a credential form + another brand's identity/assets on a
+        # non-brand domain is the fingerprint of proxied/cloned logins.
+        official_asset_hosts = ['login.live.com', 'accounts.google.com', 'appleid.apple.com',
+                                'www.paypalobjects.com', 'static.xx.fbcdn.net', 'login.microsoftonline.com']
+        for asset_host in official_asset_hosts:
+            if asset_host in content and asset_host not in domain:
+                result['aitm_signals'].append(f"Loads official-brand assets from {asset_host} on a different domain")
+        if result['aitm_signals'] and result['has_password_field']:
+            result['risk_factors'].append(
+                "Possible adversary-in-the-middle (AiTM) / cloned login: brand assets + password field on a non-brand domain")
+        if result['brand_mismatch'] and result['has_password_field']:
+            result['aitm_signals'].append("Password field presented under a mismatched brand identity")
         
         # Check for urgency tactics in content
         urgency_phrases = ['account suspended', 'verify immediately', 'act now',
@@ -704,7 +752,10 @@ def analyze_url_comprehensive(url, google_api_key=None):
         total_risk += 30
     if results['content_info'].get('external_form_action'):
         total_risk += 25
-    
+    if results['content_info'].get('aitm_signals'):
+        total_risk += 30
+        all_factors.extend(results['content_info']['aitm_signals'])
+
     # 6. Threat Database Check
     print("🛡️ Checking threat databases...")
     results['threat_check'] = check_google_safe_browsing(url, google_api_key)

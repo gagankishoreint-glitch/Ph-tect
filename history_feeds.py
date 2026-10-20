@@ -7,6 +7,9 @@ import json
 import os
 import datetime
 import hashlib
+import tempfile
+import threading
+
 import requests
 from collections import defaultdict
 import xml.etree.ElementTree as ET
@@ -15,8 +18,9 @@ import xml.etree.ElementTree as ET
 class ScanHistory:
     """Manage scan history with local storage"""
     
-    def __init__(self, storage_file='scan_history.json'):
-        self.storage_file = storage_file
+    def __init__(self, storage_file=None):
+        self.storage_file = storage_file or os.environ.get('PH_HISTORY_FILE', 'scan_history.json')
+        self._lock = threading.Lock()
         self.history = self._load_history()
     
     def _load_history(self):
@@ -30,43 +34,48 @@ class ScanHistory:
         return {'scans': [], 'stats': {}}
     
     def _save_history(self):
-        """Save history to file"""
+        """Atomically save history (temp file + rename) to survive crashes/races."""
         try:
-            with open(self.storage_file, 'w') as f:
-                json.dump(self.history, f, indent=2, default=str)
+            directory = os.path.dirname(os.path.abspath(self.storage_file))
+            fd, tmp_path = tempfile.mkstemp(dir=directory, suffix='.tmp')
+            try:
+                with os.fdopen(fd, 'w') as f:
+                    json.dump(self.history, f, indent=2, default=str)
+                os.replace(tmp_path, self.storage_file)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                raise
         except Exception as e:
             print(f"Error saving history: {e}")
     
-    def add_scan(self, scan_type, target, result):
-        """Add a new scan to history"""
+    def add_scan(self, scan_type, target, result, owner=None):
+        """Add a new scan, optionally scoped to a privacy owner (hashed visitor id)."""
         scan_id = hashlib.md5(
             f"{scan_type}{target}{datetime.datetime.now().isoformat()}".encode()
         ).hexdigest()[:12]
-        
+
         scan_entry = {
             'id': scan_id,
-            'type': scan_type,  # 'email' or 'url'
-            'target': target[:100],  # Truncate for storage
+            'type': scan_type,
+            'target': target[:100],
             'timestamp': datetime.datetime.now().isoformat(),
-            'risk_score': result.get('danger_score', 0),
+            'risk_score': result.get('danger_score', result.get('risk_score', 0)),
             'risk_level': result.get('risk_level', 'unknown'),
-            'findings_count': len(result.get('reasons', [])),
-            'summary': result.get('summary', result.get('advice', ''))[:200]
+            'findings_count': len(result.get('reasons', result.get('risk_factors', []))),
+            'summary': result.get('summary', result.get('advice', ''))[:200],
+            'owner': owner,
         }
-        
-        # Add to beginning of list (most recent first)
-        self.history['scans'].insert(0, scan_entry)
-        
-        # Keep only last 100 scans
-        self.history['scans'] = self.history['scans'][:100]
-        
-        # Update stats
-        self._update_stats(scan_entry)
-        
-        self._save_history()
-        
+
+        with self._lock:
+            self.history.setdefault('scans', [])
+            self.history['scans'].insert(0, scan_entry)
+            self.history['scans'] = self.history['scans'][:500]
+            self._update_stats(scan_entry)
+            self._save_history()
+
         return scan_id
-    
+
     def _update_stats(self, scan_entry):
         """Update statistics"""
         if 'stats' not in self.history:
@@ -96,26 +105,43 @@ class ScanHistory:
         # Last scan timestamp
         stats['last_scan'] = scan_entry['timestamp']
     
-    def get_recent_scans(self, limit=20, scan_type=None):
-        """Get recent scans"""
+    @staticmethod
+    def _public(scan):
+        """Strip internal fields (owner hash) before returning a scan."""
+        return {k: v for k, v in scan.items() if k != 'owner'}
+
+    def get_recent_scans(self, limit=20, scan_type=None, owner=None):
+        """Get recent scans, optionally only those belonging to `owner`."""
         scans = self.history.get('scans', [])
-        
+        if owner is not None:
+            scans = [s for s in scans if s.get('owner') == owner]
         if scan_type:
             scans = [s for s in scans if s['type'] == scan_type]
-        
-        return scans[:limit]
-    
-    def get_stats(self):
-        """Get scan statistics"""
-        return self.history.get('stats', {})
-    
-    def search_scans(self, query):
-        """Search scans by target"""
-        query = query.lower()
-        return [
-            s for s in self.history.get('scans', [])
-            if query in s.get('target', '').lower()
-        ]
+        return [self._public(s) for s in scans[:limit]]
+
+    def get_stats(self, owner=None):
+        """Global stats, or per-owner stats computed from that owner's scans."""
+        if owner is None:
+            return self.history.get('stats', {})
+        scans = [s for s in self.history.get('scans', []) if s.get('owner') == owner]
+        by_type, by_risk, high = {}, {}, 0
+        for s in scans:
+            by_type[s.get('type', 'unknown')] = by_type.get(s.get('type', 'unknown'), 0) + 1
+            rl = (s.get('risk_level') or 'unknown').lower()
+            by_risk[rl] = by_risk.get(rl, 0) + 1
+            if (s.get('risk_score') or 0) >= 60:
+                high += 1
+        return {'total_scans': len(scans), 'by_type': by_type, 'by_risk': by_risk,
+                'high_risk_count': high,
+                'last_scan': scans[0]['timestamp'] if scans else None}
+
+    def search_scans(self, query, owner=None):
+        """Search scans by target, optionally owner-scoped."""
+        query = (query or '').lower()
+        scans = self.history.get('scans', [])
+        if owner is not None:
+            scans = [s for s in scans if s.get('owner') == owner]
+        return [self._public(s) for s in scans if query in s.get('target', '').lower()]
     
     def get_scan_by_id(self, scan_id):
         """Get specific scan by ID"""
@@ -133,10 +159,15 @@ class ScanHistory:
         ]
         return high_risk[:limit]
     
-    def clear_history(self):
-        """Clear all history"""
-        self.history = {'scans': [], 'stats': {}}
-        self._save_history()
+    def clear_history(self, owner=None):
+        """Clear one owner's history (or everything when owner is None)."""
+        with self._lock:
+            if owner is None:
+                self.history = {'scans': [], 'stats': {}}
+            else:
+                self.history['scans'] = [s for s in self.history.get('scans', [])
+                                         if s.get('owner') != owner]
+            self._save_history()
 
 
 class ThreatFeed:
@@ -161,32 +192,13 @@ class ThreatFeed:
         if self._is_cache_valid(cache_key):
             return self.cache[cache_key]['data']
         
-        # Note: Full PhishTank API requires registration
-        # This returns sample/demo data
+        # Full PhishTank API requires registration — report that honestly
+        # instead of serving fabricated demo rows as a live feed.
         sample_feed = {
-            'source': 'PhishTank (Demo)',
+            'source': 'PhishTank',
             'updated': datetime.datetime.now().isoformat(),
-            'note': 'Register at phishtank.org for full API access',
-            'items': [
-                {
-                    'url': 'http://example-phish-1.com/login',
-                    'target': 'PayPal',
-                    'submitted': '2024-01-15',
-                    'verified': True
-                },
-                {
-                    'url': 'http://secure-bank-verify.tk/account',
-                    'target': 'Banking',
-                    'submitted': '2024-01-14',
-                    'verified': True
-                },
-                {
-                    'url': 'http://amaz0n-secure.xyz/signin',
-                    'target': 'Amazon',
-                    'submitted': '2024-01-14',
-                    'verified': True
-                }
-            ]
+            'note': 'PhishTank feed requires an API key (register at phishtank.org); not configured',
+            'items': [],
         }
         
         self.cache[cache_key] = {
@@ -288,9 +300,10 @@ class ThreatFeed:
         combined = {
             'updated': datetime.datetime.now().isoformat(),
             'sources': [],
-            'items': []
+            'items': [],
+            'errors': {},
         }
-        
+
         # Try OpenPhish
         openphish = self.get_openphish_feed(limit=limit//2)
         if openphish.get('items'):
@@ -299,7 +312,9 @@ class ThreatFeed:
                 item['source'] = 'OpenPhish'
                 item['threat_type'] = 'phishing'
                 combined['items'].append(item)
-        
+        elif openphish.get('error'):
+            combined['errors']['OpenPhish'] = openphish['error']
+
         # Try URLhaus
         urlhaus = self.get_urlhaus_feed(limit=limit//2)
         if urlhaus.get('items'):
@@ -307,6 +322,10 @@ class ThreatFeed:
             for item in urlhaus['items']:
                 item['source'] = 'URLhaus'
                 combined['items'].append(item)
+        elif urlhaus.get('error'):
+            combined['errors']['URLhaus'] = urlhaus['error']
+
+        combined['status'] = 'ok' if combined['items'] else 'unavailable'
         
         # Sort by most recent if possible
         combined['total_items'] = len(combined['items'])

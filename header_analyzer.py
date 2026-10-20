@@ -34,6 +34,9 @@ class EmailHeaderAnalyzer:
                 'total_delay_seconds': 0
             },
             'domain_dns_records': None,
+            'alignment': {},
+            'parse_quality': 'ok',
+            'warnings': [],
             'security_analysis': [],
             'risk_score': 0,
             'risk_level': 'unknown'
@@ -49,6 +52,22 @@ class EmailHeaderAnalyzer:
             # Analyze authentication headers
             result['authentication'] = self._analyze_authentication(msg, raw_headers)
             
+            # DMARC alignment (relaxed): From domain vs SPF mailfrom / DKIM d=
+            result['alignment'] = self._analyze_alignment(msg, result['basic_info'])
+
+            # Parse-quality + trust warnings (pasted headers can be forged)
+            authserv = self._authserv_id(msg)
+            if authserv:
+                result['alignment']['authserv_id'] = authserv
+            result['warnings'].append(
+                'Authentication results are read from the pasted headers. Only trust them if the '
+                'authserv-id belongs to your own mail provider — a sender can forge these lines.')
+            if not result['basic_info'].get('from') and not msg.get_all('Received', []) \
+                    and not result['basic_info'].get('message_id'):
+                result['parse_quality'] = 'unparseable'
+                result['warnings'].append(
+                    'Input does not look like valid email headers (no From, Received or Message-ID found).')
+
             # Analyze routing (Received headers)
             result['routing'] = self._analyze_routing(msg)
 
@@ -183,6 +202,55 @@ class EmailHeaderAnalyzer:
         
         return auth
     
+
+    @staticmethod
+    def _authserv_id(msg):
+        raw = (msg.get('Authentication-Results', '') or '').strip()
+        if not raw:
+            return None
+        first = raw.split(';')[0].strip().split()
+        return first[0] if first else None
+
+    def _analyze_alignment(self, msg, basic):
+        """Relaxed DMARC alignment: registrable-domain match with the From domain."""
+        from identity import registrable_domain
+
+        def reg(domain):
+            return registrable_domain((domain or '').strip('<>@ ').lower()) if domain else None
+
+        auth_results = msg.get('Authentication-Results', '') or ''
+        from_domain = self._extract_domain(basic.get('from', ''))
+
+        mailfrom_domain = None
+        m = re.search(r'smtp\.mailfrom=([^\s;]+)', auth_results, re.IGNORECASE)
+        if m:
+            mailfrom_domain = self._extract_domain(m.group(1)) or m.group(1).strip('@<>').lower()
+        if not mailfrom_domain:
+            mailfrom_domain = self._extract_domain(basic.get('return_path', ''))
+
+        dkim_domain = None
+        m = re.search(r'dkim=[^\s;]*[^;]*?header\.i=@?([^\s;]+)', auth_results, re.IGNORECASE)
+        if m:
+            dkim_domain = m.group(1).strip('@<>').lower()
+        if not dkim_domain:
+            sig = msg.get('DKIM-Signature', '') or ''
+            m = re.search(r'\bd=([^\s;]+)', sig)
+            if m:
+                dkim_domain = m.group(1).strip().lower()
+
+        alignment = {
+            'from_domain': from_domain,
+            'spf_mailfrom_domain': mailfrom_domain,
+            'dkim_domain': dkim_domain,
+            'spf_aligned': bool(from_domain and mailfrom_domain and reg(from_domain) == reg(mailfrom_domain)),
+            'dkim_aligned': bool(from_domain and dkim_domain and reg(from_domain) == reg(dkim_domain)),
+        }
+        alignment['dmarc_alignment'] = (
+            'aligned' if (alignment['spf_aligned'] or alignment['dkim_aligned'])
+            else 'not aligned' if from_domain and (mailfrom_domain or dkim_domain)
+            else 'unknown')
+        return alignment
+
     def _extract_auth_detail(self, auth_results, auth_type):
         """Extract specific authentication detail from results"""
         pattern = rf'{auth_type}=[^\s;]+'
@@ -390,6 +458,18 @@ class EmailHeaderAnalyzer:
                     })
                     break
         
+        # DMARC alignment: an unaligned SPF/DKIM pass still fails DMARC
+        alignment = result.get('alignment', {})
+        if alignment.get('dmarc_alignment') == 'not aligned':
+            findings.append({
+                'severity': 'high',
+                'finding': 'SPF/DKIM identifiers are not aligned with the From domain',
+                'details': (f"From: {alignment.get('from_domain')}, "
+                            f"SPF mailfrom: {alignment.get('spf_mailfrom_domain')}, "
+                            f"DKIM domain: {alignment.get('dkim_domain')}"),
+                'recommendation': 'DMARC requires alignment — treat passes without alignment as unauthenticated'
+            })
+
         # Check for missing Message-ID
         if not basic.get('message_id'):
             findings.append({
@@ -467,6 +547,9 @@ class EmailHeaderAnalyzer:
             'domain': domain,
             'spf': None,
             'dmarc': None,
+            'bimi': None,
+            'mta_sts': None,
+            'tls_rpt': None,
             'mx': [],
             'has_mx': False,
             'status': 'checked'
@@ -507,6 +590,21 @@ class EmailHeaderAnalyzer:
             except Exception:
                 pass
             
+            # BIMI / MTA-STS / TLS-RPT (modern sender-trust signals)
+            for key, qname, prefix in (
+                ('bimi', f'default._bimi.{domain}', 'v=BIMI1'),
+                ('mta_sts', f'_mta-sts.{domain}', 'v=STSv1'),
+                ('tls_rpt', f'_smtp._tls.{domain}', 'v=TLSRPTv1'),
+            ):
+                try:
+                    for record in resolver.resolve(qname, 'TXT'):
+                        txt_data = b''.join(record.strings).decode('utf-8', errors='ignore') if hasattr(record, 'strings') else str(record).strip('"')
+                        if txt_data.startswith(prefix):
+                            records[key] = txt_data
+                            break
+                except Exception:
+                    pass
+
             # Check MX records
             try:
                 mx_records = resolver.resolve(domain, 'MX')

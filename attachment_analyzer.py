@@ -1,9 +1,43 @@
 """
 Attachment Analyzer Module
 ==========================
-Analyzes email attachments (PDF, Word, Excel) for phishing indicators.
-No external API needed — uses python-magic, zipfile, and pattern matching.
+Analyzes email attachments (PDF, Word, Excel, images, archives) for
+phishing indicators: magic-byte type sniffing (renamed-file attacks),
+macro/script patterns, embedded URLs, and QR codes hidden in PDFs or
+images (quishing). No external API needed.
 """
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024        # 10 MB decoded
+MAX_ZIP_MEMBERS = 200
+MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024       # zip-bomb guard
+MAX_MEMBER_READ = 5 * 1024 * 1024
+
+_MAGIC = [
+    (b'%PDF', 'pdf'),
+    (b'PK\x03\x04', 'zip'),
+    (b'MZ', 'pe-executable'),
+    (b'\xd0\xcf\x11\xe0', 'ole-office'),
+    (b'\x89PNG', 'png-image'),
+    (b'\xff\xd8\xff', 'jpeg-image'),
+    (b'GIF8', 'gif-image'),
+    (b'Rar!', 'rar'),
+    (b'7z\xbc\xaf\x27\x1c', '7z'),
+    (b'\x7fELF', 'elf-executable'),
+]
+
+_EXT_EXPECTED = {
+    '.pdf': {'pdf'}, '.docx': {'zip'}, '.xlsx': {'zip'}, '.pptx': {'zip'},
+    '.zip': {'zip'}, '.doc': {'ole-office'}, '.xls': {'ole-office'}, '.ppt': {'ole-office'},
+    '.png': {'png-image'}, '.jpg': {'jpeg-image'}, '.jpeg': {'jpeg-image'}, '.gif': {'gif-image'},
+}
+_EXECUTABLE_MAGIC = {'pe-executable', 'elf-executable'}
+
+
+def sniff_file_type(file_bytes):
+    for magic, label in _MAGIC:
+        if file_bytes.startswith(magic):
+            return label
+    return 'unknown'
 
 import os
 import re
@@ -76,6 +110,8 @@ class AttachmentAnalyzer:
         This is what the API endpoint calls.
         """
         try:
+            if not isinstance(base64_data, str) or len(base64_data) > int(MAX_ATTACHMENT_BYTES * 1.4) + 1024:
+                return {'success': False, 'error': f'Attachment exceeds the {MAX_ATTACHMENT_BYTES // (1024*1024)} MB analysis limit'}
             # Decode base64
             if ',' in base64_data:
                 base64_data = base64_data.split(',')[1]
@@ -104,6 +140,10 @@ class AttachmentAnalyzer:
             'has_macros': False,
             'has_scripts': False,
             'file_hash': hashlib.md5(file_bytes).hexdigest(),
+            'sha256': hashlib.sha256(file_bytes).hexdigest(),
+            'detected_type': sniff_file_type(file_bytes),
+            'embedded_urls': [],
+            'qr_codes': [],
             'summary': ''
         }
 
@@ -119,18 +159,46 @@ class AttachmentAnalyzer:
                 f'Executable file type ({ext}) — never open attachments of this type'
             )
 
-        # 2. Check file size anomalies
-        if len(file_bytes) < 100:
+        if len(file_bytes) > MAX_ATTACHMENT_BYTES:
+            return {'success': False, 'error': f'Attachment exceeds the {MAX_ATTACHMENT_BYTES // (1024*1024)} MB analysis limit'}
+
+        # 1b. Magic-byte verification — renamed-file attacks (e.g. MZ named .pdf)
+        detected = result['detected_type']
+        expected = _EXT_EXPECTED.get(ext)
+        if detected in _EXECUTABLE_MAGIC and ext not in DANGEROUS_EXTENSIONS:
+            result['is_dangerous'] = True
+            result['risk_score'] = max(result['risk_score'], 95)
+            result['risk_factors'].append(
+                f'File content is an executable ({detected}) disguised as "{ext or "no extension"}"')
+        elif expected and detected != 'unknown' and detected not in expected:
+            result['risk_score'] += 30
+            result['risk_factors'].append(
+                f'File extension ({ext}) does not match actual content type ({detected})')
+
+        # 2. Check file size anomalies (only meaningful for suspicious types)
+        if len(file_bytes) < 100 and ext in (DANGEROUS_EXTENSIONS | SUSPICIOUS_EXTENSIONS):
             result['risk_factors'].append('File is suspiciously small — may be a dropper')
             result['risk_score'] += 15
 
-        # 3. Analyze by type
-        if ext == '.pdf':
+        # 3. Analyze by detected type (fall back to extension)
+        effective = ext
+        if detected == 'pdf':
+            effective = '.pdf'
+        elif detected == 'zip' and ext not in {'.docx', '.xlsx', '.pptx'}:
+            effective = '.zip'
+        if effective == '.pdf':
             self._analyze_pdf(file_bytes, result)
-        elif ext in {'.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}:
-            self._analyze_office(file_bytes, result, ext)
-        elif ext in {'.zip', '.rar', '.7z'}:
+        elif effective in {'.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'}:
+            self._analyze_office(file_bytes, result, effective)
+        elif effective in {'.zip', '.rar', '.7z'}:
             self._analyze_archive(file_bytes, result)
+
+        # 3b. Embedded URLs anywhere in the raw bytes / document XML
+        self._extract_urls(file_bytes, result)
+
+        # 3c. Quishing: QR codes inside PDFs / image attachments
+        if effective == '.pdf' or detected.endswith('-image') or ext in {'.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'}:
+            self._scan_qr(file_bytes, result)
 
         # 4. Check filename for suspicious patterns
         self._check_filename(filename, result)
@@ -156,6 +224,52 @@ class AttachmentAnalyzer:
             result['summary'] = 'No significant threats detected in this attachment.'
 
         return result
+
+    def _extract_urls(self, file_bytes, result):
+        text = file_bytes.decode('utf-8', errors='ignore')
+        # Office XML stores some URLs entity-escaped; raw scan is sufficient for triage
+        urls = []
+        for u in re.findall(r'https?://[^\s<>"\'\)\]]{4,300}', text):
+            u = u.rstrip('.,;')
+            if u not in urls:
+                urls.append(u)
+            if len(urls) >= 20:
+                break
+        result['embedded_urls'] = urls
+        if urls:
+            try:
+                from identity import analyze_identity
+                worst = max((analyze_identity(u) for u in urls), key=lambda r: r['score'], default=None)
+                if worst and worst['score'] >= 60:
+                    result['risk_score'] = max(result['risk_score'], 70)
+                    result['risk_factors'].append(
+                        'Attachment contains a brand-impersonating link: ' + worst['signals'][0])
+            except Exception:
+                pass
+
+    def _scan_qr(self, file_bytes, result):
+        try:
+            from qr_scanner import get_qr_scanner
+            decoded = get_qr_scanner().decode_qr_from_bytes(file_bytes)
+        except Exception:
+            return
+        if not decoded.get('success'):
+            return
+        for qr in decoded.get('results', []):
+            result['qr_codes'].append(qr.get('data', '')[:500])
+            risk = qr.get('analysis', {}).get('preliminary_risk', 'low')
+            if risk == 'high':
+                result['risk_score'] = max(result['risk_score'], 85)
+                result['risk_factors'].append(
+                    f'QR code in attachment points to a high-risk destination: {qr.get("data", "")[:80]}')
+            elif risk == 'medium':
+                result['risk_score'] = max(result['risk_score'], 55)
+                result['risk_factors'].append(
+                    f'QR code in attachment has suspicious indicators: {qr.get("data", "")[:80]}')
+            else:
+                result['risk_score'] += 15
+                result['risk_factors'].append(
+                    'Attachment contains a QR code — QR links bypass email link scanning (quishing risk)')
 
     def _analyze_pdf(self, file_bytes, result):
         """Analyze PDF for malicious patterns."""
@@ -206,9 +320,12 @@ class AttachmentAnalyzer:
                             'Office document contains VBA macros — common attack vector'
                         )
 
-                    # Read all content and check for patterns
-                    for fname in filenames:
+                    # Read content (capped per member) and check for patterns
+                    for fname in filenames[:MAX_ZIP_MEMBERS]:
                         try:
+                            info = zf.getinfo(fname)
+                            if info.file_size > MAX_MEMBER_READ:
+                                continue
                             content = zf.read(fname)
                             for pattern in MACRO_PATTERNS:
                                 if pattern in content:
@@ -252,13 +369,22 @@ class AttachmentAnalyzer:
         """Analyze ZIP archives for dangerous contents."""
         try:
             with zipfile.ZipFile(BytesIO(file_bytes)) as zf:
-                inner_files = zf.namelist()
+                infos = zf.infolist()
+                inner_files = [i.filename for i in infos]
+                total_uncompressed = sum(i.file_size for i in infos)
+                if len(infos) > MAX_ZIP_MEMBERS or total_uncompressed > MAX_ZIP_UNCOMPRESSED:
+                    result['risk_score'] += 35
+                    result['risk_factors'].append(
+                        f'Archive is abnormally large when expanded ({len(infos)} files, '
+                        f'{total_uncompressed // (1024*1024)} MB) — possible zip bomb; contents not fully inspected')
+                    inner_files = inner_files[:MAX_ZIP_MEMBERS]
 
                 # Check for dangerous files inside the archive
                 for inner_file in inner_files:
                     inner_ext = os.path.splitext(inner_file)[1].lower()
                     if inner_ext in DANGEROUS_EXTENSIONS:
-                        result['risk_score'] += 50
+                        # An executable inside a ZIP is as dangerous as a bare one
+                        result['risk_score'] = max(result['risk_score'] + 50, 85)
                         result['is_dangerous'] = True
                         result['risk_factors'].append(
                             f'Archive contains dangerous file: {inner_file}'

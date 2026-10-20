@@ -1,461 +1,752 @@
-// ============================================
-// DOM Elements & State
-// ============================================
-const tabs = document.querySelectorAll('.tab');
-const tabContents = document.querySelectorAll('.tab-content');
-const loadingOverlay = document.getElementById('loadingOverlay');
-const loadingText = document.getElementById('loadingText');
+// Ph-tect dashboard logic (extracted from templates/index.html)
+window.lastEmailAnalysis = null;
+window.lastUrlAnalysis   = null;
+let lastAnalyzedEmail    = null;
+let qrImageData          = null;
 
-let lastAnalyzedEmail = null;
-let qrImageData = null;
-
-// ============================================
-// Tab Switching
-// ============================================
-tabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-        const targetTab = tab.dataset.tab;
-        tabs.forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        tabContents.forEach(content => {
-            content.classList.remove('active');
-            if (content.id === `${targetTab}-tab`) content.classList.add('active');
-        });
-        if (targetTab === 'history') loadHistory();
-        if (targetTab === 'learn') loadLearningContent();
-    });
+// ── TABS ──────────────────────────────────────────────────────
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    tab.classList.add('active');
+    const id = tab.dataset.tab + '-tab';
+    document.getElementById(id).classList.add('active');
+    if (tab.dataset.tab === 'history') { loadHistory(); loadStats(); }
+    if (tab.dataset.tab === 'history') loadLearningContent();
+  });
 });
 
-// Loading State
-function showLoading(msg = 'Analyzing...') { loadingText.textContent = msg; loadingOverlay.classList.add('show'); }
-function hideLoading() { loadingOverlay.classList.remove('show'); }
+// ── LOADING ───────────────────────────────────────────────────
+function showLoading(msg='Analyzing...') {
+  document.getElementById('loadingText').textContent = msg;
+  document.getElementById('loadingOverlay').classList.add('show');
+}
+function hideLoading() { document.getElementById('loadingOverlay').classList.remove('show'); }
 
-// ============================================
-// Email Analysis
-// ============================================
-document.getElementById('emailForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const sender = document.getElementById('sender').value.trim();
-    const subject = document.getElementById('subject').value.trim();
-    const body = document.getElementById('body').value.trim();
-    if (!sender || !subject) { alert('Please provide sender and subject'); return; }
-    
-    showLoading('Analyzing email...');
-    try {
-        const res = await fetch('/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sender, subject, body }) });
-        const data = await res.json();
-        if (data.success) { window.lastEmailAnalysis = data; lastAnalyzedEmail = { subject, body }; displayEmailResults(data); }
-        else alert('Error: ' + data.error);
-    } catch (e) { alert('Failed to analyze email'); }
-    finally { hideLoading(); }
-});
-
-function displayEmailResults(data) {
-    const r = document.getElementById('emailResults'); r.style.display = 'block';
-    document.getElementById('emailResultsHeader').style.borderLeft = `5px solid ${data.risk_color}`;
-    document.getElementById('emailRiskIcon').textContent = data.risk_icon;
-    document.getElementById('emailRiskLevel').textContent = data.risk_level;
-    document.getElementById('emailRiskLevel').style.color = data.risk_color;
-    document.getElementById('emailScore').textContent = data.danger_score;
-    document.getElementById('emailScore').style.color = data.risk_color;
-    document.getElementById('emailAdvice').textContent = data.advice;
-    document.getElementById('emailAdvice').style.borderColor = data.risk_color;
-    
-    const fl = document.getElementById('emailFindings'); fl.innerHTML = '';
-    if (data.reasons?.length) data.reasons.forEach(r => { const li = document.createElement('li'); li.textContent = r; fl.appendChild(li); });
-    else fl.innerHTML = '<li style="color: var(--success);">✅ No suspicious indicators</li>';
-    
-    const us = document.getElementById('emailUrlsSection'), ul = document.getElementById('emailUrls');
-    if (data.extracted_urls?.length) {
-        us.style.display = 'block'; ul.innerHTML = '';
-        data.extracted_urls.forEach(u => { const li = document.createElement('li'); li.innerHTML = `<span class="url-text">${truncate(u,50)}</span><button class="btn btn-sm btn-secondary" onclick="analyzeUrlFromEmail('${esc(u)}')">Analyze</button>`; ul.appendChild(li); });
-    } else us.style.display = 'none';
-    
-    document.getElementById('emailMlProb').textContent = `${data.ml_probability}% (${data.ml_confidence})`;
-    r.scrollIntoView({ behavior: 'smooth' });
+// ── RISK HELPERS ──────────────────────────────────────────────
+function riskClass(score) {
+  if (score >= 80) return 'critical';
+  if (score >= 60) return 'high';
+  if (score >= 40) return 'medium';
+  if (score >= 20) return 'low';
+  return 'safe';
+}
+function riskColor(score) {
+  if (score >= 80) return 'var(--crit)';
+  if (score >= 60) return 'var(--danger)';
+  if (score >= 40) return 'var(--warn)';
+  if (score >= 20) return '#0891b2';
+  return 'var(--safe)';
+}
+function pillClass(level) {
+  const l = (level||'').toLowerCase();
+  if (l.includes('critical')) return 'pill-crit';
+  if (l.includes('high'))     return 'pill-danger';
+  if (l.includes('medium'))   return 'pill-warn';
+  if (l.includes('safe') || l.includes('low')) return 'pill-safe';
+  return 'pill-neutral';
 }
 
-// ============================================
-// URL Analysis
-// ============================================
-document.getElementById('urlForm').addEventListener('submit', async (e) => { e.preventDefault(); await analyzeUrl(false); });
-document.getElementById('quickCheckBtn').addEventListener('click', async () => { await analyzeUrl(true); });
+// ── EMAIL ANALYSIS ────────────────────────────────────────────
+document.getElementById('emailForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const sender  = document.getElementById('sender').value.trim();
+  const subject = document.getElementById('subject').value.trim();
+  const body    = document.getElementById('body').value.trim();
+  if (!sender || !subject) return alert('Please provide sender and subject');
+  showLoading('Analyzing email...');
+  try {
+    const res  = await fetch('/analyze', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sender,subject,body}) });
+    const data = await res.json();
+    if (data.success) { window.lastEmailAnalysis = data; lastAnalyzedEmail = {subject,body}; displayEmailResult(data); }
+    else alert('Error: ' + data.error);
+  } catch(e) { alert('Failed to connect'); }
+  finally { hideLoading(); }
+});
 
-async function analyzeUrl(quick = false) {
-    const url = document.getElementById('urlInput').value.trim();
-    if (!url) { alert('Please enter a URL'); return; }
-    showLoading(quick ? 'Quick checking...' : 'Deep analysis...');
-    document.getElementById('quickResult').style.display = 'none';
-    document.getElementById('urlResults').style.display = 'none';
-    
-    try {
-        const res = await fetch(quick ? '/quick-url-check' : '/analyze-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
-        const data = await res.json();
-        if (data.success) { if (quick) displayQuickResult(data); else { window.lastUrlAnalysis = data; displayUrlResults(data); } }
-        else alert('Error: ' + data.error);
-    } catch (e) { alert('Failed to analyze URL'); }
-    finally { hideLoading(); }
+function displayEmailResult(d) {
+  const card = document.getElementById('emailResult');
+  card.classList.add('show');
+  const score = d.danger_score;
+  const rc    = riskClass(score);
+  document.getElementById('emailResultHeader').className = `result-header ${rc}`;
+  document.getElementById('emailIcon').textContent  = d.risk_icon;
+  document.getElementById('emailLevel').textContent = d.risk_level;
+  document.getElementById('emailLevel').style.color = riskColor(score);
+  document.getElementById('emailScore').textContent = score;
+  document.getElementById('emailScore').style.color = riskColor(score);
+  document.getElementById('emailAdvice').textContent = d.advice;
+
+  const fl = document.getElementById('emailFindings'); fl.innerHTML = '';
+  if (d.reasons?.length) {
+    d.reasons.forEach(r => {
+      const el = document.createElement('div');
+      el.className = 'finding';
+      el.innerHTML = `<div class="finding-dot ${score>=60?'red':''}"></div><span>${esc(r)}</span>`;
+      fl.appendChild(el);
+    });
+  } else {
+    fl.innerHTML = '<div class="finding"><span style="color:var(--safe)">✓ No suspicious indicators detected</span></div>';
+  }
+
+  const us = document.getElementById('emailUrlsSection');
+  const ul = document.getElementById('emailUrls');
+  if (d.extracted_urls?.length) {
+    us.style.display = 'block'; ul.innerHTML = '';
+    d.extracted_urls.forEach(u => {
+      ul.innerHTML += `<div class="url-item"><span class="url-item-text">${esc(truncate(u,50))}</span><button class="btn btn-secondary btn-sm" onclick="analyzeUrlFromEmail('${esc(u)}')">Analyze</button></div>`;
+    });
+  } else { us.style.display = 'none'; }
+
+  document.getElementById('emailMlProb').textContent = `${d.ml_probability}% (${d.ml_confidence})`;
+  const becEl = document.getElementById('emailBecProb');
+  if (becEl) becEl.textContent = (d.bec_score!==undefined) ? `${d.bec_score}% (${d.bec_level})` : '—';
+  card.scrollIntoView({ behavior:'smooth', block:'nearest' });
+  loadStats();
+  maybeSendWebhookAlert('email', `${sender} — ${subject}`, d.risk_level, score, d.reasons||[]);
+}
+
+// ── URL ANALYSIS ──────────────────────────────────────────────
+document.getElementById('urlForm').addEventListener('submit', async e => { e.preventDefault(); await analyzeUrl(false); });
+document.getElementById('quickCheckBtn').addEventListener('click', () => analyzeUrl(true));
+
+async function analyzeUrl(quick=false) {
+  const url = document.getElementById('urlInput').value.trim();
+  if (!url) return alert('Please enter a URL');
+  showLoading(quick ? 'Quick checking...' : 'Running deep analysis...');
+  document.getElementById('quickResult').classList.remove('show');
+  document.getElementById('urlResult').classList.remove('show');
+  try {
+    const res  = await fetch(quick ? '/quick-url-check' : '/analyze-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url}) });
+    const data = await res.json();
+    if (data.success) { if (quick) displayQuickResult(data); else { window.lastUrlAnalysis = data; displayUrlResult(data); } }
+    else alert('Error: ' + data.error);
+  } catch(e) { alert('Failed to connect'); }
+  finally { hideLoading(); }
 }
 
 function displayQuickResult(d) {
-    const r = document.getElementById('quickResult'); r.style.display = 'block';
-    document.getElementById('quickVerdict').textContent = d.verdict;
-    document.getElementById('quickVerdict').style.color = d.color;
-    document.getElementById('quickDetails').innerHTML = (d.findings.length ? d.findings.map(f => `⚠️ ${f}`).join('<br>') : '✅ No threats') + `<br><small style="color:var(--text-muted)">${d.note}</small>`;
+  const el = document.getElementById('quickResult');
+  el.classList.add('show');
+  document.getElementById('quickVerdict').textContent  = d.verdict;
+  document.getElementById('quickVerdict').style.color  = d.color;
+  document.getElementById('quickDetails').innerHTML    =
+    (d.findings.length ? d.findings.map(f=>`⚠️ ${f}`).join('<br>') : '✓ No threats detected') +
+    `<br><small style="color:var(--muted)">${d.note}</small>`;
 }
 
-function displayUrlResults(d) {
-    const r = document.getElementById('urlResults'); r.style.display = 'block';
-    document.getElementById('urlResultsHeader').style.borderLeft = `5px solid ${d.risk_color}`;
-    document.getElementById('urlRiskIcon').textContent = d.risk_icon;
-    document.getElementById('urlRiskLevel').textContent = d.risk_level;
-    document.getElementById('urlRiskLevel').style.color = d.risk_color;
-    document.getElementById('urlScore').textContent = d.danger_score;
-    document.getElementById('urlScore').style.color = d.risk_color;
-    document.getElementById('urlSummary').textContent = d.summary;
-    document.getElementById('urlSummary').style.borderColor = d.risk_color;
-    
-    displayInfo('domainInfo', d.domain_info, ['domain','registrar','creation_date','domain_age_days','expiration_date','registrant_country']);
-    displayInfo('sslInfo', d.ssl_info, ['issuer','valid_until','days_until_expiry'], d.ssl_info?.has_ssl);
-    displayInfo('redirectInfo', d.redirect_info, ['redirect_count','uses_shortener','crosses_domains','final_url']);
-    displayInfo('dnsInfo', d.dns_info, ['a_records','mx_records','ns_records']);
-    displayInfo('contentInfo', d.content_info, ['page_title','has_login_form','has_password_field','requests_sensitive_info']);
-    
-    const fl = document.getElementById('urlFindings'); fl.innerHTML = '';
-    if (d.reasons?.length) d.reasons.forEach(r => { const li = document.createElement('li'); li.textContent = r; fl.appendChild(li); });
-    else fl.innerHTML = '<li style="color: var(--success);">✅ No risk factors</li>';
-    
-    setupCollapsibles();
-    r.scrollIntoView({ behavior: 'smooth' });
+function displayUrlResult(d) {
+  const card = document.getElementById('urlResult');
+  card.classList.add('show');
+  const score = d.danger_score;
+  const rc    = riskClass(score);
+  document.getElementById('urlResultHeader').className = `result-header ${rc}`;
+  document.getElementById('urlIcon').textContent  = d.risk_icon;
+  document.getElementById('urlLevel').textContent = d.risk_level;
+  document.getElementById('urlLevel').style.color = riskColor(score);
+  document.getElementById('urlScore').textContent = score;
+  document.getElementById('urlScore').style.color = riskColor(score);
+  document.getElementById('urlSummary').textContent = d.summary;
+
+  renderInfoGrid('domainInfo',   d.domain_info,   ['domain','registrar','creation_date','domain_age_days','expiration_date','registrant_country']);
+  renderInfoGrid('sslInfo',      d.ssl_info,      ['issuer','issuer_org','valid_from','valid_until','days_until_expiry']);
+  renderInfoGrid('redirectInfo', d.redirect_info, ['redirect_count','uses_shortener','crosses_domains','final_url']);
+  renderInfoGrid('dnsInfo',      d.dns_info,      ['a_records','mx_records','ns_records']);
+  renderInfoGrid('contentInfo',  d.content_info,  ['page_title','has_login_form','has_password_field','requests_sensitive_info','external_form_action','brand_mismatch','aitm_signals']);
+  renderInfoGrid('aiInfo', {success:true, ml_probability:(d.ml_probability!==undefined? d.ml_probability+'%' : 'N/A'), ml_confidence:d.ml_confidence||'N/A', identity_score:(d.identity_score!==undefined? d.identity_score+'/100':'N/A'), registrable_domain:d.identity?.registrable_domain||'N/A', decoded_host:d.identity?.decoded_host||'N/A'}, ['ml_probability','ml_confidence','identity_score','registrable_domain','decoded_host']);
+
+  const fl = document.getElementById('urlFindings'); fl.innerHTML = '';
+  if (d.reasons?.length) {
+    d.reasons.forEach(r => {
+      const el = document.createElement('div');
+      el.className = 'finding';
+      el.innerHTML = `<div class="finding-dot ${score>=60?'red':''}"></div><span>${esc(r)}</span>`;
+      fl.appendChild(el);
+    });
+  } else {
+    fl.innerHTML = '<div class="finding"><span style="color:var(--safe)">✓ No risk factors detected</span></div>';
+  }
+
+  card.scrollIntoView({ behavior:'smooth', block:'nearest' });
+  loadStats();
+  maybeSendWebhookAlert('url', d.url, d.risk_level, score, d.reasons||[]);
 }
 
-function displayInfo(id, info, fields, valid = true) {
-    const c = document.getElementById(id);
-    if (!info?.success && valid !== false) { c.innerHTML = '<p style="color:var(--text-muted)">Unavailable</p>'; return; }
-    c.innerHTML = '<div class="info-grid">' + fields.map(f => {
-        let v = info[f]; if (Array.isArray(v)) v = v.join(', ') || 'None';
-        if (typeof v === 'boolean') v = v ? 'Yes ⚠️' : 'No';
-        return `<div class="info-item"><div class="info-label">${f.replace(/_/g,' ')}</div><div class="info-value">${v || 'N/A'}</div></div>`;
-    }).join('') + '</div>';
+function renderInfoGrid(id, info, fields) {
+  const el = document.getElementById(id);
+  if (!info?.success && info?.has_ssl === undefined) { el.innerHTML = '<p style="color:var(--muted);font-size:.85rem">Unavailable</p>'; return; }
+  el.innerHTML = fields.map(f => {
+    let v = info[f];
+    if (Array.isArray(v)) v = v.join(', ') || 'None';
+    if (typeof v === 'boolean') v = v ? '<span style="color:var(--warn)">Yes</span>' : 'No';
+    else v = esc(String(v ?? 'N/A'));
+    return `<div class="info-cell"><div class="info-cell-label">${f.replace(/_/g,' ')}</div><div class="info-cell-val">${v}</div></div>`;
+  }).join('');
 }
 
 function analyzeUrlFromEmail(url) {
-    document.querySelector('[data-tab="url"]').click();
-    document.getElementById('urlInput').value = url;
-    setTimeout(() => analyzeUrl(false), 300);
+  document.querySelector('[data-tab="url"]').click();
+  document.getElementById('urlInput').value = url;
+  setTimeout(() => analyzeUrl(false), 200);
 }
 
-// ============================================
-// Bulk URL Scanner
-// ============================================
+// ── BULK ──────────────────────────────────────────────────────
 async function bulkScanUrls() {
-    const urls = document.getElementById('bulkUrls').value.split('\n').filter(u => u.trim());
-    if (!urls.length) { alert('Enter URLs'); return; }
-    if (urls.length > 10) { alert('Max 10 URLs'); return; }
-    
-    showLoading(`Scanning ${urls.length} URLs...`);
-    try {
-        const res = await fetch('/bulk-url-check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ urls }) });
-        const data = await res.json();
-        if (data.success) {
-            const c = document.getElementById('bulkResults'); c.style.display = 'block';
-            c.innerHTML = data.results.map(r => {
-                const col = r.risk_score >= 60 ? 'var(--danger)' : r.risk_score >= 30 ? 'var(--warning)' : 'var(--success)';
-                return `<div class="bulk-item"><div class="bulk-url">${truncate(r.url,50)}</div><span class="bulk-risk" style="background:${col};color:white">${r.risk_level||'Error'}</span></div>`;
-            }).join('');
-        }
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
+  const urls = document.getElementById('bulkUrls').value.split('\n').filter(u=>u.trim());
+  if (!urls.length) return alert('Enter at least one URL');
+  if (urls.length > 10) return alert('Maximum 10 URLs');
+  showLoading(`Scanning ${urls.length} URLs...`);
+  try {
+    const res  = await fetch('/bulk-url-check', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({urls}) });
+    const data = await res.json();
+    if (data.success) {
+      const el = document.getElementById('bulkResults');
+      el.classList.add('show');
+      el.innerHTML = data.results.map(r =>
+        `<div class="bulk-item"><span class="bulk-url">${esc(truncate(r.url,50))}</span><span class="pill ${pillClass(r.risk_level)}">${esc(r.risk_level||'Error')}</span></div>`
+      ).join('');
+    }
+  } catch(e) { alert('Failed'); }
+  finally { hideLoading(); }
 }
 
-// URL Expander
 async function expandUrl() {
-    const url = document.getElementById('shortUrl').value.trim();
-    if (!url) { alert('Enter URL'); return; }
-    showLoading('Expanding...');
-    try {
-        const res = await fetch('/expand-url', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
-        const d = await res.json();
-        if (d.success) {
-            const r = document.getElementById('expandResult'); r.style.display = 'block';
-            r.innerHTML = `<strong>Original:</strong> ${d.original_url}<br><strong>Final:</strong> ${d.final_url}<br><strong>Redirects:</strong> ${d.redirect_count}`;
-        }
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
+  const url = document.getElementById('shortUrl').value.trim();
+  if (!url) return;
+  showLoading('Expanding...');
+  try {
+    const res  = await fetch('/expand-url', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url}) });
+    const d    = await res.json();
+    const el   = document.getElementById('expandResult');
+    if (d.success) {
+      el.classList.add('show');
+      el.innerHTML = `<strong>Original:</strong> ${esc(d.original_url)}<br><strong>Final:</strong> ${esc(d.final_url)}<br><strong>Redirects:</strong> ${esc(String(d.redirect_count))}${d.error?`<br><span style="color:var(--warn)">${esc(d.error)}</span>`:''}`;
+    }
+  } catch(e) {}
+  finally { hideLoading(); }
 }
 
-// ============================================
-// QR Scanner
-// ============================================
-const qrArea = document.getElementById('qrUploadArea'), qrInput = document.getElementById('qrFileInput');
-qrArea.addEventListener('click', () => qrInput.click());
-qrArea.addEventListener('dragover', e => { e.preventDefault(); qrArea.classList.add('dragover'); });
-qrArea.addEventListener('dragleave', () => qrArea.classList.remove('dragover'));
-qrArea.addEventListener('drop', e => { e.preventDefault(); qrArea.classList.remove('dragover'); if (e.dataTransfer.files.length) handleQrFile(e.dataTransfer.files[0]); });
-qrInput.addEventListener('change', e => { if (e.target.files.length) handleQrFile(e.target.files[0]); });
+// ── QR ────────────────────────────────────────────────────────
+const qrDrop  = document.getElementById('qrDrop');
+const qrInput = document.getElementById('qrInput');
+qrDrop.addEventListener('click', () => qrInput.click());
+qrDrop.addEventListener('dragover', e => { e.preventDefault(); qrDrop.classList.add('over'); });
+qrDrop.addEventListener('dragleave', () => qrDrop.classList.remove('over'));
+qrDrop.addEventListener('drop', e => { e.preventDefault(); qrDrop.classList.remove('over'); if (e.dataTransfer.files[0]) handleQrFile(e.dataTransfer.files[0]); });
+qrInput.addEventListener('change', e => { if (e.target.files[0]) handleQrFile(e.target.files[0]); });
 
 function handleQrFile(file) {
-    if (!file.type.startsWith('image/')) { alert('Upload image'); return; }
-    const reader = new FileReader();
-    reader.onload = e => {
-        qrImageData = e.target.result;
-        document.getElementById('qrPreviewImg').src = qrImageData;
-        document.getElementById('qrPreview').style.display = 'block';
-        qrArea.style.display = 'none';
-        document.getElementById('scanQrBtn').disabled = false;
-    };
-    reader.readAsDataURL(file);
+  if (!file.type.startsWith('image/')) return alert('Please upload an image');
+  const reader = new FileReader();
+  reader.onload = e => {
+    qrImageData = e.target.result;
+    document.getElementById('qrImg').src = qrImageData;
+    document.getElementById('qrPreview').style.display = 'block';
+    qrDrop.style.display = 'none';
+    document.getElementById('scanBtn').disabled = false;
+  };
+  reader.readAsDataURL(file);
+}
+function clearQr() {
+  qrImageData = null;
+  document.getElementById('qrPreview').style.display = 'none';
+  qrDrop.style.display = 'block';
+  document.getElementById('scanBtn').disabled = true;
+  document.getElementById('qrResult').style.display = 'none';
+}
+async function scanQr() {
+  if (!qrImageData) return;
+  showLoading('Scanning QR code...');
+  try {
+    const res  = await fetch('/scan-qr', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({image:qrImageData}) });
+    const d    = await res.json();
+    const card = document.getElementById('qrResult');
+    const body = document.getElementById('qrResultBody');
+    card.style.display = 'block';
+    body.innerHTML = d.success && d.results
+      ? d.results.map(r => `<div style="padding:1rem;background:var(--off);border-radius:var(--r);border:1px solid var(--border);margin-bottom:.75rem"><div style="font-family:monospace;word-break:break-all;margin-bottom:.5rem">${esc(r.data)}</div>${r.url_assessment?`<div style="margin-bottom:.5rem">🤖 URL AI/identity risk: <strong>${esc(String(r.url_assessment.combined_score))}/100</strong></div>`:''}${r.is_url?`<button class="btn btn-primary btn-sm" onclick="analyzeUrlFromEmail('${esc(r.data)}')">Analyze URL</button>`:''}</div>`).join('')
+      : `<p style="color:var(--danger)">❌ ${d.error || 'No QR code found'}</p>`;
+  } catch(e) { alert('Failed'); }
+  finally { hideLoading(); }
 }
 
-function clearQrPreview() {
-    qrImageData = null;
-    document.getElementById('qrPreview').style.display = 'none';
-    qrArea.style.display = 'block';
-    document.getElementById('scanQrBtn').disabled = true;
-    document.getElementById('qrResults').style.display = 'none';
-}
-
-async function scanQrCode() {
-    if (!qrImageData) { alert('Upload QR image'); return; }
-    showLoading('Scanning QR...');
-    try {
-        const res = await fetch('/scan-qr', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: qrImageData }) });
-        const d = await res.json();
-        document.getElementById('qrResults').style.display = 'block';
-        document.getElementById('qrResultsBody').innerHTML = d.success && d.results ? d.results.map(r => `<div style="padding:15px;background:var(--bg-input);border-radius:8px;margin-bottom:15px"><div style="font-family:monospace;word-break:break-all">${esc(r.data)}</div>${r.is_url ? `<button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="analyzeUrlFromEmail('${esc(r.data)}')">Analyze URL</button>` : ''}</div>`).join('') : `<p style="color:var(--danger)">❌ ${d.error || 'No QR found'}</p>`;
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
-}
-
-// ============================================
-// Header Analyzer
-// ============================================
+// ── HEADERS ───────────────────────────────────────────────────
 async function analyzeHeaders() {
-    const headers = document.getElementById('headerInput').value.trim();
-    if (!headers) { alert('Paste headers'); return; }
-    showLoading('Analyzing headers...');
-    try {
-        const res = await fetch('/analyze-headers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ headers }) });
-        const d = await res.json();
-        document.getElementById('headerResults').style.display = 'block';
-        if (d.success) {
-            const a = d.authentication;
-            document.getElementById('headerResultsBody').innerHTML = `
-                <h3>📧 Basic Info</h3>
-                <div class="info-grid">
-                    <div class="info-item"><div class="info-label">From</div><div class="info-value">${esc(d.basic_info.from||'N/A')}</div></div>
-                    <div class="info-item"><div class="info-label">Subject</div><div class="info-value">${esc(d.basic_info.subject||'N/A')}</div></div>
-                </div>
-                <h3 style="margin-top:20px">🔐 Authentication</h3>
-                <div class="info-grid">
-                    <div class="info-item"><div class="info-label">SPF</div><div class="info-value" style="color:${authCol(a.spf.status)}">${a.spf.status.toUpperCase()}</div></div>
-                    <div class="info-item"><div class="info-label">DKIM</div><div class="info-value" style="color:${authCol(a.dkim.status)}">${a.dkim.status.toUpperCase()}</div></div>
-                    <div class="info-item"><div class="info-label">DMARC</div><div class="info-value" style="color:${authCol(a.dmarc.status)}">${a.dmarc.status.toUpperCase()}</div></div>
-                    <div class="info-item"><div class="info-label">Risk</div><div class="info-value">${d.risk_level.toUpperCase()} (${d.risk_score})</div></div>
-                </div>
-                ${d.security_analysis.length ? `<h3 style="margin-top:20px">⚠️ Findings</h3><ul class="findings-list">${d.security_analysis.map(f=>`<li><strong>${f.severity}:</strong> ${f.finding}</li>`).join('')}</ul>` : ''}
-            `;
-        } else document.getElementById('headerResultsBody').innerHTML = `<p style="color:var(--danger)">❌ ${d.error}</p>`;
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
+  const headers = document.getElementById('headerInput').value.trim();
+  if (!headers) return alert('Please paste email headers');
+  showLoading('Analyzing headers...');
+  try {
+    const res = await fetch('/analyze-headers', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({headers}) });
+    const d   = await res.json();
+    const card = document.getElementById('headerResult');
+    const body = document.getElementById('headerResultBody');
+    card.style.display = 'block';
+    if (d.success) {
+      const a = d.authentication;
+      const authColor = s => s==='pass'?'auth-pass':s==='fail'?'auth-fail':s==='not_found'?'auth-none':'auth-warn';
+      body.innerHTML = `
+        <div class="res-section">
+          <div class="res-section-title">Basic Info</div>
+          <div class="info-grid">
+            <div class="info-cell"><div class="info-cell-label">From</div><div class="info-cell-val">${esc(d.basic_info.from||'N/A')}</div></div>
+            <div class="info-cell"><div class="info-cell-label">Subject</div><div class="info-cell-val">${esc(d.basic_info.subject||'N/A')}</div></div>
+            <div class="info-cell"><div class="info-cell-label">Reply-To</div><div class="info-cell-val">${esc(d.basic_info.reply_to||'N/A')}</div></div>
+            <div class="info-cell"><div class="info-cell-label">Return-Path</div><div class="info-cell-val">${esc(d.basic_info.return_path||'N/A')}</div></div>
+          </div>
+        </div>
+        <div class="res-section">
+          <div class="res-section-title">Authentication</div>
+          <div class="auth-grid">
+            <div class="auth-cell"><div class="auth-cell-label">SPF</div><div class="auth-cell-val ${authColor(a.spf.status)}">${a.spf.status.toUpperCase()}</div></div>
+            <div class="auth-cell"><div class="auth-cell-label">DKIM</div><div class="auth-cell-val ${authColor(a.dkim.status)}">${a.dkim.status.toUpperCase()}</div></div>
+            <div class="auth-cell"><div class="auth-cell-label">DMARC</div><div class="auth-cell-val ${authColor(a.dmarc.status)}">${a.dmarc.status.toUpperCase()}</div></div>
+          </div>
+          <div class="ml-box" style="margin-top:.75rem">
+            <span class="ml-box-label">Overall Risk Score</span>
+            <span class="ml-box-val" style="color:${riskColor(d.risk_score)}">${d.risk_level.toUpperCase()} (${d.risk_score}/100)</span>
+          </div>
+        </div>
+        ${d.security_analysis?.length ? `
+        <div class="res-section">
+          <div class="res-section-title">Security Findings</div>
+          <div class="findings">${d.security_analysis.map(f=>`<div class="finding"><div class="finding-dot ${f.severity==='high'?'red':''}"></div><span><strong>${f.severity}:</strong> ${esc(f.finding)}</span></div>`).join('')}</div>
+        </div>` : ''}
+      `;
+    } else {
+      body.innerHTML = `<p style="color:var(--danger)">❌ ${d.error}</p>`;
+    }
+  } catch(e) { alert('Failed'); }
+  finally { hideLoading(); }
 }
 
-function authCol(s) { return s === 'pass' ? 'var(--success)' : s === 'fail' ? 'var(--danger)' : 'var(--warning)'; }
-
-// ============================================
-// History
-// ============================================
-async function loadHistory(type = null) {
-    try {
-        const res = await fetch(type ? `/history?type=${type}` : '/history');
-        const d = await res.json();
-        if (d.success) { displayStats(d.stats); displayHistory(d.scans); }
-    } catch (e) { console.error(e); }
+// ── HISTORY ───────────────────────────────────────────────────
+async function loadStats() {
+  try {
+    const res = await fetch('/history');
+    const d   = await res.json();
+    if (!d.success) return;
+    const s = d.stats;
+    ['totalScans','emailScans','urlScans','highRiskCount'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = id==='totalScans'?s.total_scans||0:id==='emailScans'?s.by_type?.email||0:id==='urlScans'?s.by_type?.url||0:s.high_risk_count||0;
+    });
+    ['hTotalScans','hEmailScans','hUrlScans','hHighRisk'].forEach((id,i) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = [s.total_scans||0, s.by_type?.email||0, s.by_type?.url||0, s.high_risk_count||0][i];
+    });
+  } catch(e) {}
 }
 
-function displayStats(s) {
-    document.getElementById('totalScans').textContent = s.total_scans || 0;
-    document.getElementById('emailScans').textContent = s.by_type?.email || 0;
-    document.getElementById('urlScans').textContent = s.by_type?.url || 0;
-    document.getElementById('highRiskCount').textContent = s.high_risk_count || 0;
+async function loadHistory(type=null) {
+  try {
+    const res = await fetch(type ? `/history?type=${type}` : '/history');
+    const d   = await res.json();
+    if (d.success) {
+      renderHistory(d.scans);
+      loadStats();
+      buildChart(d.scans);
+    }
+  } catch(e) {}
 }
 
-function displayHistory(scans) {
-    const c = document.getElementById('historyList');
-    if (!scans?.length) { c.innerHTML = '<p class="empty-state">No scans yet</p>'; return; }
-    c.innerHTML = scans.map(s => {
-        const col = s.risk_level.toLowerCase().includes('high') ? 'var(--danger)' : s.risk_level.toLowerCase().includes('medium') ? 'var(--warning)' : 'var(--success)';
-        return `<div class="history-item"><div class="history-info"><div class="history-type">${s.type}</div><div class="history-target">${truncate(s.target,60)}</div><div class="history-time">${new Date(s.timestamp).toLocaleString()}</div></div><span class="history-risk" style="background:${col};color:white">${s.risk_score}</span></div>`;
-    }).join('');
+function renderHistory(scans) {
+  const el = document.getElementById('historyList');
+  if (!scans?.length) { el.innerHTML = '<div class="empty">No scans yet</div>'; return; }
+  el.innerHTML = scans.map(s => `
+    <div class="history-item">
+      <div class="history-info">
+        <div class="history-type">${esc(s.type)}</div>
+        <div class="history-target">${esc(truncate(s.target,55))}</div>
+        <div class="history-time">${new Date(s.timestamp).toLocaleString()}</div>
+      </div>
+      <span class="pill ${pillClass(s.risk_level)}">${s.risk_score}</span>
+    </div>`).join('');
 }
 
 function filterHistory(type, btn) {
-    document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-    if (btn) btn.classList.add('active');
-    loadHistory(type === 'all' ? null : type);
+  document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  loadHistory(type==='all' ? null : type);
 }
 
 async function searchHistory() {
-    const q = document.getElementById('historySearch').value.trim();
-    if (!q) { loadHistory(); return; }
-    const res = await fetch(`/history/search?q=${encodeURIComponent(q)}`);
-    const d = await res.json();
-    if (d.success) displayHistory(d.results);
+  const q = document.getElementById('historySearch').value.trim();
+  if (!q) { loadHistory(); return; }
+  const res = await fetch(`/history/search?q=${encodeURIComponent(q)}`);
+  const d   = await res.json();
+  if (d.success) renderHistory(d.results);
 }
 
 async function clearHistory() {
-    if (!confirm('Clear all history?')) return;
-    await fetch('/history/clear', { method: 'POST' });
-    loadHistory();
+  if (!confirm('Clear all history?')) return;
+  await fetch('/history/clear', { method:'POST' });
+  loadHistory();
 }
 
-// ============================================
-// Threat Feed
-// ============================================
+// ── THREAT FEED ───────────────────────────────────────────────
 async function loadThreatFeed() {
-    showLoading('Loading threats...');
-    try {
-        const res = await fetch('/threat-feed');
-        const d = await res.json();
-        document.getElementById('threatFeed').innerHTML = d.success && d.feed.items.length ? 
-            `<p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:15px">Sources: ${d.feed.sources.join(', ')}</p>` +
-            d.feed.items.slice(0,20).map(i => `<div class="threat-item"><div class="threat-url">${truncate(i.url,60)}</div><div class="threat-meta">${i.source} • ${i.threat_type||'phishing'}</div></div>`).join('') :
-            '<p class="empty-state">No threats</p>';
-    } catch (e) { document.getElementById('threatFeed').innerHTML = '<p class="empty-state">Failed to load</p>'; }
-    finally { hideLoading(); }
+  showLoading('Loading threats...');
+  try {
+    const res = await fetch('/threat-feed');
+    const d   = await res.json();
+    const el  = document.getElementById('threatFeed');
+    el.innerHTML = d.success && d.feed.items.length
+      ? d.feed.items.slice(0,20).map(i => `<div class="threat-item"><div class="threat-url">${esc(truncate(i.url,60))}</div><div class="threat-meta">${esc(i.source||'')} · ${esc(i.threat_type||'phishing')}</div></div>`).join('')
+      : `<div class="empty">${d.feed?.status==='unavailable' ? 'Threat feed temporarily unavailable' : 'No threats loaded'}</div>`;
+  } catch(e) { document.getElementById('threatFeed').innerHTML = '<div class="empty">Failed to load feed</div>'; }
+  finally { hideLoading(); }
 }
 
-// ============================================
-// Learning Center
-// ============================================
+// ── LEARNING ──────────────────────────────────────────────────
 async function loadLearningContent() {
-    try {
-        const [tips, types, actions] = await Promise.all([
-            fetch('/learning/tips').then(r => r.json()),
-            fetch('/learning/types').then(r => r.json()),
-            fetch('/learning/actions').then(r => r.json())
-        ]);
-        
-        if (tips.success) document.getElementById('phishingTips').innerHTML = tips.tips.map(t => `<div class="tip-card"><h4>${t.title}</h4><p>${t.description}</p><div class="tip-example">${t.example}</div></div>`).join('');
-        if (types.success) document.getElementById('phishingTypes').innerHTML = types.types.map(t => `<div class="type-card"><h4>${t.type}</h4><p>${t.description}</p><p style="font-size:0.8rem;color:var(--text-muted)">Targets: ${t.targets}</p></div>`).join('');
-        if (actions.success) {
-            const a = actions.actions;
-            document.getElementById('whatToDo').innerHTML = `
-                <div class="action-card"><h4>📧 Received Suspicious Email</h4><ul>${a.if_received.map(x=>`<li>${x}</li>`).join('')}</ul></div>
-                <div class="action-card"><h4>🖱️ Clicked a Link</h4><ul>${a.if_clicked.map(x=>`<li>${x}</li>`).join('')}</ul></div>
-                <div class="action-card"><h4>🔐 Entered Information</h4><ul>${a.if_entered_info.map(x=>`<li>${x}</li>`).join('')}</ul></div>
-            `;
-        }
-    } catch (e) { console.error(e); }
+  try {
+    const [tips, types, actions] = await Promise.all([
+      fetch('/learning/tips').then(r=>r.json()),
+      fetch('/learning/types').then(r=>r.json()),
+      fetch('/learning/actions').then(r=>r.json()),
+    ]);
+    if (tips.success) document.getElementById('phishingTips').innerHTML = tips.tips.map(t=>`<div class="tip-card"><h4>${esc(t.title)}</h4><p>${esc(t.description)}</p><div class="tip-example">${esc(t.example)}</div></div>`).join('');
+    if (types.success) document.getElementById('phishingTypes').innerHTML = types.types.map(t=>`<div class="type-card"><h4>${esc(t.type)}</h4><p>${esc(t.description)}</p></div>`).join('');
+    if (actions.success) {
+      const a = actions.actions;
+      document.getElementById('whatToDo').innerHTML = `
+        <div class="action-card"><h4>📧 Received Suspicious Email</h4><ul>${a.if_received.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>
+        <div class="action-card"><h4>🖱️ Clicked a Link</h4><ul>${a.if_clicked.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>
+        <div class="action-card"><h4>🔐 Entered Information</h4><ul>${a.if_entered_info.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`;
+    }
+  } catch(e) {}
 }
 
-// ============================================
-// PDF Reports
-// ============================================
+// ── PREVENTION DOWNLOADS (detect -> block everywhere) ──────────
+async function downloadPrevention(kind, filename) {
+  const url = window.lastUrlAnalysis?.url;
+  if (!url) return alert('Analyze a URL first');
+  try {
+    const res = await fetch('/export/' + kind, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({targets:[url]}) });
+    if (!res.ok) return alert('Export failed');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+    URL.revokeObjectURL(a.href);
+  } catch(e) { alert('Export failed'); }
+}
+
+// ── PDF REPORTS ───────────────────────────────────────────────
 async function generateEmailReport() {
-    if (!window.lastEmailAnalysis) { alert('No analysis'); return; }
-    showLoading('Generating PDF...');
-    try {
-        const res = await fetch('/generate-report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'email', data: window.lastEmailAnalysis }) });
-        if (res.ok) { const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `email_report_${Date.now()}.pdf`; a.click(); }
-        else alert('Failed - PDF may not be available');
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
+  if (!window.lastEmailAnalysis) return alert('No analysis to export');
+  showLoading('Generating PDF...');
+  try {
+    const res = await fetch('/generate-report', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'email',data:window.lastEmailAnalysis}) });
+    if (res.ok) { const blob = await res.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `email_report_${Date.now()}.pdf`; a.click(); }
+    else alert('PDF reports may not be available');
+  } catch(e) { alert('Failed'); }
+  finally { hideLoading(); }
 }
 
 async function generateUrlReport() {
-    if (!window.lastUrlAnalysis) { alert('No analysis'); return; }
-    showLoading('Generating PDF...');
-    try {
-        const res = await fetch('/generate-report', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'url', data: window.lastUrlAnalysis }) });
-        if (res.ok) { const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `url_report_${Date.now()}.pdf`; a.click(); }
-        else alert('Failed');
-    } catch (e) { alert('Failed'); }
-    finally { hideLoading(); }
+  if (!window.lastUrlAnalysis) return alert('No analysis to export');
+  showLoading('Generating PDF...');
+  try {
+    const res = await fetch('/generate-report', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type:'url',data:window.lastUrlAnalysis}) });
+    if (res.ok) { const blob = await res.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `url_report_${Date.now()}.pdf`; a.click(); }
+    else alert('Failed');
+  } catch(e) { alert('Failed'); }
+  finally { hideLoading(); }
 }
 
-// Feedback
+// ── SCREENSHOT ────────────────────────────────────────────────
+async function captureScreenshot() {
+  if (!window.lastUrlAnalysis) return alert('Analyze a URL first');
+  const section = document.getElementById('screenshotSection');
+  const preview = document.getElementById('screenshotPreview');
+  section.classList.add('show');
+  preview.innerHTML = '<div style="padding:2rem;text-align:center;color:var(--muted)">📸 Capturing...</div>';
+  try {
+    const res  = await fetch('/screenshot', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:window.lastUrlAnalysis.url}) });
+    const data = await res.json();
+    if (data.success && data.screenshot_url) {
+      preview.innerHTML = `<img src="${data.screenshot_url}" alt="Screenshot" onerror="this.parentElement.innerHTML='<p style=color:var(--muted)>Could not load screenshot</p>'">`;
+    } else {
+      preview.innerHTML = `<p style="color:var(--danger)">${data.error||'Screenshot unavailable'}</p>`;
+    }
+  } catch(e) { preview.innerHTML = '<p style="color:var(--danger)">Failed to capture</p>'; }
+}
+
+// ── SHARE ─────────────────────────────────────────────────────
+async function shareAnalysis(type) {
+  const data = type==='email' ? window.lastEmailAnalysis : window.lastUrlAnalysis;
+  if (!data) return alert('No analysis to share');
+  try {
+    const res = await fetch('/share', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({type,data}) });
+    const d   = await res.json();
+    document.getElementById('shareTextArea').value = d.share_text || JSON.stringify(data, null, 2);
+    document.getElementById('shareModal').classList.add('show');
+    window._shareData = d;
+  } catch(e) { alert('Failed'); }
+}
+function shareToTwitter() { if (window._shareData?.twitter_url) window.open(window._shareData.twitter_url,'_blank'); }
+function shareViaEmail()  { if (window._shareData?.email_url)   window.location.href = window._shareData.email_url; }
+function copyShareText()  { navigator.clipboard.writeText(document.getElementById('shareTextArea').value); }
+
+// ── REPORT PHISHING ───────────────────────────────────────────
+async function reportPhishing() {
+  if (!window.lastUrlAnalysis) return alert('Analyze a URL first');
+  try {
+    const res = await fetch('/report-phishing', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url:window.lastUrlAnalysis.url}) });
+    const d   = await res.json();
+    if (d.success) {
+      const links = document.getElementById('reportLinks');
+      links.innerHTML = Object.entries(d.report_urls).map(([name, url]) =>
+        `<a href="${url}" target="_blank" class="report-link"><span>${name.replace(/_/g,' ')}</span><span class="report-link-arrow">→</span></a>`
+      ).join('');
+      document.getElementById('reportModal').classList.add('show');
+    }
+  } catch(e) { alert('Failed'); }
+}
+
+// ── FEEDBACK ──────────────────────────────────────────────────
 async function submitFeedback(isPhishing) {
-    if (!lastAnalyzedEmail) { alert('No email'); return; }
-    await fetch('/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: lastAnalyzedEmail.subject, body: lastAnalyzedEmail.body, is_phishing: isPhishing }) });
-    alert('Thank you!');
+  if (!lastAnalyzedEmail) return alert('No email analyzed');
+  await fetch('/feedback', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({subject:lastAnalyzedEmail.subject,body:lastAnalyzedEmail.body,is_phishing:isPhishing}) });
+  alert('Thank you for your feedback');
 }
 
-// ============================================
-// Utilities
-// ============================================
-function setupCollapsibles() {
-    document.querySelectorAll('.collapsible .section-toggle').forEach(t => { t.onclick = function() { this.parentElement.classList.toggle('open'); }; });
+// ── MODALS ────────────────────────────────────────────────────
+function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+document.querySelectorAll('.modal-backdrop').forEach(m => {
+  m.addEventListener('click', e => { if (e.target === m) m.classList.remove('show'); });
+});
+
+// ── COLLAPSIBLE ───────────────────────────────────────────────
+function toggleCollapsible(btn) {
+  const body = btn.nextElementSibling;
+  const chev = btn.querySelector('.chevron');
+  btn.classList.toggle('open');
+  body.classList.toggle('open');
+  chev.classList.toggle('open');
 }
 
-function truncate(t, n) { return t.length > n ? t.substring(0, n-3) + '...' : t; }
+// ── UTILS ─────────────────────────────────────────────────────
+function truncate(t, n) { return t?.length > n ? t.substring(0,n-3)+'...' : t||''; }
 function esc(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
 
-// Init
-document.addEventListener('DOMContentLoaded', () => { setupCollapsibles(); console.log('🛡️ Phishing Intelligence Platform v5.0'); });
+// ── CHART ─────────────────────────────────────────────────────
+let threatChart = null;
 
+function buildChart(scans) {
+  const ctx = document.getElementById('threatChart');
+  if (!ctx) return;
 
+  const recent = scans.slice(0, 20).reverse();
+  const labels = recent.map(s => {
+    const d = new Date(s.timestamp);
+    return `${d.getMonth()+1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2,'0')}`;
+  });
+  const scores = recent.map(s => s.risk_score || 0);
+  const colors = scores.map(s =>
+    s >= 80 ? '#991b1b' : s >= 60 ? '#dc2626' : s >= 40 ? '#d97706' : '#16a34a'
+  );
 
-// ============================================
-// ADD THESE FUNCTIONS TO THE END OF YOUR app.js
-// ============================================
+  if (threatChart) threatChart.destroy();
 
-// ============================================
-// Screenshot
-// ============================================
-// ============================================
-// REPLACE your captureScreenshot function in app.js with this one
-// ============================================
-
-async function captureScreenshot() {
-    if (!window.lastUrlAnalysis) { 
-        alert('Analyze a URL first'); 
-        return; 
-    }
-    
-    const url = window.lastUrlAnalysis.url;
-    const section = document.getElementById('screenshotSection');
-    const preview = document.getElementById('screenshotPreview');
-    
-    section.style.display = 'block';
-    preview.innerHTML = '<div class="screenshot-loading" style="padding:40px;text-align:center;color:var(--text-secondary);">📸 Capturing screenshot...</div>';
-    
-    try {
-        const res = await fetch('/screenshot', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url })
-        });
-        const data = await res.json();
-        
-        console.log('Screenshot response:', data); // Debug log
-        
-        if (data.success) {
-            let html = '';
-            
-            // Show safety warnings if any
-            if (data.safety && data.safety.warnings && data.safety.warnings.length > 0) {
-                html += `<div style="background:rgba(245,158,11,0.1);border:1px solid var(--warning);border-radius:8px;padding:10px;margin-bottom:15px;font-size:0.85rem;color:var(--warning);">⚠️ ${data.safety.warnings.join(', ')}</div>`;
-            }
-            
-            // Display the screenshot
-            if (data.screenshot_base64) {
-                html += `<img src="data:image/png;base64,${data.screenshot_base64}" alt="Screenshot" style="max-width:100%;border-radius:8px;border:1px solid var(--border-color);">`;
-            } else if (data.screenshot_url) {
-                html += `<img src="${data.screenshot_url}" alt="Screenshot" style="max-width:100%;border-radius:8px;border:1px solid var(--border-color);" onerror="this.onerror=null;this.src='';this.alt='Screenshot could not be loaded';this.style.padding='40px';this.style.background='var(--bg-input)';this.style.display='block';this.style.textAlign='center';">`;
-                if (data.note) {
-                    html += `<p style="font-size:0.8rem;color:var(--text-muted);margin-top:10px;text-align:center;">${data.note}</p>`;
-                }
-            } else {
-                html = '<p style="color:var(--text-muted);text-align:center;padding:20px;">Screenshot captured but no image data received</p>';
-            }
-            
-            preview.innerHTML = html;
-        } else {
-            preview.innerHTML = `<p style="color:var(--danger);text-align:center;padding:20px;">❌ ${data.error || 'Screenshot failed'}</p>`;
+  threatChart = new Chart(ctx, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{
+        label: 'Threat Score',
+        data: scores,
+        backgroundColor: colors,
+        borderRadius: 4,
+        borderSkipped: false,
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: (items) => recent[items[0].dataIndex]?.target || '',
+            label: (item) => `Score: ${item.raw}/100`
+          }
         }
-    } catch (e) {
-        console.error('Screenshot error:', e);
-        preview.innerHTML = '<p style="color:var(--danger);text-align:center;padding:20px;">❌ Failed to capture screenshot - network error</p>';
+      },
+      scales: {
+        y: {
+          min: 0, max: 100,
+          grid: { color: '#e4e4e0' },
+          ticks: { font: { size: 11 } }
+        },
+        x: {
+          grid: { display: false },
+          ticks: { font: { size: 10 }, maxRotation: 45 }
+        }
+      }
     }
+  });
 }
+
+// ── ATTACHMENT ────────────────────────────────────────────────
+let attachFileData = null;
+let attachFileName = null;
+
+const attachDrop  = document.getElementById('attachDrop');
+const attachInput = document.getElementById('attachInput');
+
+if (attachDrop) {
+  attachDrop.addEventListener('click', () => attachInput.click());
+  attachDrop.addEventListener('dragover', e => { e.preventDefault(); attachDrop.classList.add('over'); });
+  attachDrop.addEventListener('dragleave', () => attachDrop.classList.remove('over'));
+  attachDrop.addEventListener('drop', e => {
+    e.preventDefault(); attachDrop.classList.remove('over');
+    if (e.dataTransfer.files[0]) handleAttachFile(e.dataTransfer.files[0]);
+  });
+  attachInput.addEventListener('change', e => { if (e.target.files[0]) handleAttachFile(e.target.files[0]); });
+}
+
+function handleAttachFile(file) {
+  if (file.size > 10 * 1024 * 1024) return alert('File too large. Maximum size is 10MB.');
+  attachFileName = file.name;
+
+  const reader = new FileReader();
+  reader.onload = e => {
+    attachFileData = e.target.result;
+    document.getElementById('attachFilename').textContent = file.name;
+    document.getElementById('attachFileSize').textContent = (file.size / 1024).toFixed(1) + ' KB';
+    document.getElementById('attachFileInfo').style.display = 'flex';
+    attachDrop.style.display = 'none';
+    document.getElementById('attachScanBtn').disabled = false;
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearAttach() {
+  attachFileData = null; attachFileName = null;
+  document.getElementById('attachFileInfo').style.display = 'none';
+  attachDrop.style.display = 'block';
+  document.getElementById('attachScanBtn').disabled = true;
+  document.getElementById('attachResult').classList.remove('show');
+}
+
+async function scanAttachment() {
+  if (!attachFileData || !attachFileName) return;
+  showLoading('Analyzing attachment...');
+  try {
+    const res  = await fetch('/analyze-attachment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: attachFileName, file_data: attachFileData })
+    });
+    const data = await res.json();
+    if (data.success) displayAttachResult(data);
+    else alert('Error: ' + data.error);
+  } catch(e) { alert('Failed to analyze attachment'); }
+  finally { hideLoading(); }
+}
+
+function displayAttachResult(d) {
+  const card = document.getElementById('attachResult');
+  card.classList.add('show');
+  const score = d.risk_score || 0;
+  const rc = riskClass(score);
+
+  document.getElementById('attachResultHeader').className = `result-header ${rc}`;
+
+  const icons = { CRITICAL:'🚨', HIGH:'⚠️', MEDIUM:'🔶', LOW:'💡', SAFE:'✅' };
+  document.getElementById('attachIcon').textContent  = icons[d.risk_level] || '📄';
+  document.getElementById('attachLevel').textContent = d.risk_level;
+  document.getElementById('attachLevel').style.color = riskColor(score);
+  document.getElementById('attachScore').textContent = score;
+  document.getElementById('attachScore').style.color = riskColor(score);
+  document.getElementById('attachSummary').textContent = d.summary;
+
+  document.getElementById('attachFileDetails').innerHTML = `
+    <div class="info-cell"><div class="info-cell-label">Filename</div><div class="info-cell-val">${esc(d.filename)}</div></div>
+    <div class="info-cell"><div class="info-cell-label">File Size</div><div class="info-cell-val">${d.file_size_kb} KB</div></div>
+    <div class="info-cell"><div class="info-cell-label">Type</div><div class="info-cell-val">${esc(d.extension||'Unknown')}</div></div>
+    <div class="info-cell"><div class="info-cell-label">SHA-256</div><div class="info-cell-val" style="font-family:monospace;font-size:.75rem">${esc(d.sha256||d.file_hash)}</div></div>
+    <div class="info-cell"><div class="info-cell-label">Detected Type</div><div class="info-cell-val">${esc(d.detected_type||'unknown')}</div></div>
+    <div class="info-cell"><div class="info-cell-label">QR Codes Inside</div><div class="info-cell-val">${d.qr_codes?.length ? esc(d.qr_codes.join(' · ')) : 'None'}</div></div>
+    <div class="info-cell"><div class="info-cell-label">Embedded URLs</div><div class="info-cell-val">${d.embedded_urls?.length ? esc(d.embedded_urls.slice(0,3).join(' · ')) : 'None'}</div></div>
+    <div class="info-cell"><div class="info-cell-label">Has Macros</div><div class="info-cell-val" style="color:${d.has_macros?'var(--danger)':'var(--safe)'}">${d.has_macros?'Yes ⚠️':'No'}</div></div>
+    <div class="info-cell"><div class="info-cell-label">Has Scripts</div><div class="info-cell-val" style="color:${d.has_scripts?'var(--danger)':'var(--safe)'}">${d.has_scripts?'Yes ⚠️':'No'}</div></div>
+  `;
+
+  const fl = document.getElementById('attachFindings'); fl.innerHTML = '';
+  if (d.risk_factors?.length) {
+    d.risk_factors.forEach(r => {
+      const el = document.createElement('div');
+      el.className = 'finding';
+      el.innerHTML = `<div class="finding-dot ${score>=60?'red':''}"></div><span>${esc(r)}</span>`;
+      fl.appendChild(el);
+    });
+  } else {
+    fl.innerHTML = '<div class="finding"><span style="color:var(--safe)">✓ No risk factors detected</span></div>';
+  }
+
+  card.scrollIntoView({ behavior:'smooth', block:'nearest' });
+}
+
+// ── WEBHOOK ───────────────────────────────────────────────────
+function saveWebhook() {
+  const url = document.getElementById('webhookUrl').value.trim();
+  if (!url) return alert('Enter a webhook URL');
+  localStorage.setItem('pip_webhook_url', url);
+  showWebhookStatus('✓ Webhook URL saved', 'success');
+}
+
+function testWebhook() {
+  const url = document.getElementById('webhookUrl').value.trim();
+  if (!url) return alert('Enter a webhook URL first');
+  fetch('/webhook/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ webhook_url: url })
+  })
+  .then(r => r.json())
+  .then(d => {
+    if (d.success) showWebhookStatus('✓ Test message sent to Slack successfully', 'success');
+    else showWebhookStatus('✗ ' + d.error, 'error');
+  })
+  .catch(() => showWebhookStatus('✗ Connection failed', 'error'));
+}
+
+function showWebhookStatus(msg, type) {
+  const el = document.getElementById('webhookStatus');
+  el.innerHTML = `<div class="webhook-status ${type}">${msg}</div>`;
+}
+
+async function maybeSendWebhookAlert(scanType, target, riskLevel, riskScore, riskFactors) {
+  const webhookUrl = localStorage.getItem('pip_webhook_url');
+  if (!webhookUrl) return;
+  if (riskScore < 60) return; // Only alert on HIGH and CRITICAL
+
+  try {
+    await fetch('/webhook/alert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        webhook_url: webhookUrl,
+        scan_type: scanType,
+        target,
+        risk_level: riskLevel,
+        risk_score: riskScore,
+        risk_factors: riskFactors
+      })
+    });
+  } catch(e) {
+    console.warn('Webhook alert failed:', e);
+  }
+}
+
+// ── INIT ──────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  loadStats();
+  // Restore saved webhook URL
+  const saved = localStorage.getItem('pip_webhook_url');
+  const webhookInput = document.getElementById('webhookUrl');
+  if (saved && webhookInput) webhookInput.value = saved;
+});

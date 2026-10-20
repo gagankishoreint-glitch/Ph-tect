@@ -62,3 +62,6 @@ logs/
 
 # Deployment
 .vercel
+# Ph-tect runtime artifacts
+scan_history.json
+feedback_corrections.jsonl

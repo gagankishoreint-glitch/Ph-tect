@@ -9,7 +9,7 @@ import joblib
 import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.model_selection import train_test_split, cross_val_score, StratifiedKFold
 from sklearn.metrics import classification_report, confusion_matrix
 from url_features import extract_url_features, FEATURE_NAMES
 
@@ -140,7 +140,60 @@ BENCHMARK_URLS = [
     ("http://bradesco-seguranca-chave-acesso.club/login", 1),
     ("http://hsbc-security-token-re-synchronization.click/auth", 1),
     ("http://barclays-online-banking-pinentry.buzz/login", 1),
-    ("http://lloyds-fraud-detection-security-team.top/alert", 1)
+    ("http://lloyds-fraud-detection-security-team.top/alert", 1),
+
+    # v2 adversarial additions: HTTPS clean-looking phish, homoglyphs,
+    # typosquats and apex lookalikes (breaks the http/bad-TLD shortcut)
+    ("https://paypa1.com/login", 1),
+    ("https://g00gle.com/accounts", 1),
+    ("https://app1e.com/verify", 1),
+    ("https://micros0ft.com/login", 1),
+    ("https://amaz0n.com/signin", 1),
+    ("https://netf1ix.com/login", 1),
+    ("https://faceb00k.com/login", 1),
+    ("https://paypal.com@evil.com/login", 1),
+    ("https://xn--paypl-5wa.com/login", 1),
+    ("https://chaseonline.com/login", 1),
+    ("https://mybank-login.com", 1),
+    ("https://paypal-secure.com/login", 1),
+    ("https://login-paypal.com/verify", 1),
+    ("https://apple-id-verify.com/unlock", 1),
+    ("https://wells-fargo-online.com/login", 1),
+    ("https://bankofamerica-secure.com/signin", 1),
+    ("https://instagram-verify.com/appeal", 1),
+    ("https://whatsapp-support.com/verify", 1),
+    ("https://binance-verify.com/wallet", 1),
+    ("https://coinbase-wallet-verify.com/auth", 1),
+    ("https://dropbox-login.com/signin", 1),
+    ("https://github.io/paypal-login/verify", 1),
+    ("https://secure-login-verify-account.com/auth", 1),
+    ("https://signin-account-update.com/login", 1),
+
+    # v2 hard negatives: long / hyphenated / login-path legitimate sites
+    ("https://very-long-but-legitimate-university-department.example.edu/login", 0),
+    ("https://accounts.google.com/signin", 0),
+    ("https://login.microsoftonline.com/common/oauth2/authorize", 0),
+    ("https://appleid.apple.com/account/manage", 0),
+    ("https://secure.bankofamerica.com/login/sign-in/signOnV2Screen.go", 0),
+    ("https://online.citi.com/US/login.do", 0),
+    ("https://www.wellsfargo.com/online-banking/", 0),
+    ("https://canvas.instructure.com/login/canvas", 0),
+    ("https://myaccount.google.com/security-checkup", 0),
+    ("https://id.atlassian.com/login", 0),
+    ("https://auth0.com/login", 0),
+    ("https://login.gov/sign-in", 0),
+    ("https://www.gov.uk/sign-in", 0),
+    ("https://single-sign-on.example-university.ac.uk/auth", 0),
+    ("https://student-information-system.example.edu/portal/login", 0),
+    ("https://library-resources.example.edu/electronic-journals", 0),
+    ("https://national-weather-service.example.gov/forecast", 0),
+    ("https://open-source-project.github.io/documentation/getting-started", 0),
+    ("https://developer.mozilla.org/en-US/docs/Web/Security", 0),
+    ("https://cheatsheetseries.owasp.org/cheatsheets/Phishing_Defense.html", 0),
+    ("https://haveibeenpwned.com/Passwords", 0),
+    ("https://www.cisa.gov/stopransomware", 0),
+    ("https://pages.nist.gov/800-63-3/sp800-63b.html", 0),
+    ("https://long-established-family-business.example.com/about-us", 0)
 ]
 
 
@@ -190,7 +243,8 @@ def train_url_model():
     print(classification_report(y_test, y_pred, target_names=["Legitimate", "Phishing"]))
 
     # 5-fold cross-validation
-    cv_scores = cross_val_score(clf, X, y, cv=5, scoring='f1')
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    cv_scores = cross_val_score(clf, X, y, cv=cv, scoring='f1')
     print(f"5-Fold Cross-Validation F1 Scores: {[round(s, 3) for s in cv_scores]}")
     print(f"Mean F1: {round(cv_scores.mean(), 3)} (+/- {round(cv_scores.std(), 3)})")
 
@@ -214,8 +268,8 @@ def train_url_model():
     ]
     for u in tests:
         feat = extract_url_features(u)
-        vec = [feat[k] for k in FEATURE_NAMES]
-        prob = clf.predict_proba([vec])[0][1]
+        vec = pd.DataFrame([[feat[k] for k in FEATURE_NAMES]], columns=FEATURE_NAMES)
+        prob = clf.predict_proba(vec)[0][1]
         verdict = "PHISHING" if prob > 0.5 else "LEGIT"
         print(f"  [{verdict:^8}] ({prob*100:4.1f}% phish) -> {u}")
 

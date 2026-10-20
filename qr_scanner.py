@@ -23,30 +23,78 @@ class QRCodeScanner:
     def decode_qr_from_base64(self, base64_string):
         """Decode QR code from base64 image string"""
         try:
+            if not base64_string or not isinstance(base64_string, str):
+                return {'success': False, 'error': 'No image data provided'}
+            if len(base64_string) > 15_000_000:  # ~11 MB decoded
+                return {'success': False, 'error': 'Image too large'}
             # Remove data URL prefix if present
             if 'base64,' in base64_string:
                 base64_string = base64_string.split('base64,')[1]
-            
+
             # Decode base64 to bytes
-            image_bytes = base64.b64decode(base64_string)
-            
-            # Convert to PIL Image then to OpenCV format
-            pil_image = Image.open(io.BytesIO(image_bytes))
-            
-            # Convert to RGB if necessary
-            if pil_image.mode != 'RGB':
-                pil_image = pil_image.convert('RGB')
-            
-            # Convert PIL to OpenCV format (numpy array)
-            cv_image = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
-            
-            return self._decode_image(cv_image)
-            
+            image_bytes = base64.b64decode(base64_string, validate=False)
+            return self.decode_qr_from_bytes(image_bytes)
+
         except Exception as e:
             return {
                 'success': False,
                 'error': f'Failed to process image: {str(e)}'
             }
+
+    def decode_qr_from_bytes(self, image_bytes):
+        """Decode QR codes from raw image bytes (PNG/JPEG/...)."""
+        try:
+            if not image_bytes:
+                return {'success': False, 'error': 'No image data provided'}
+            if image_bytes[:4] == b'%PDF':
+                return self.decode_qr_from_pdf_bytes(image_bytes)
+            pil_image = Image.open(io.BytesIO(image_bytes))
+            if pil_image.mode != 'RGB':
+                pil_image = pil_image.convert('RGB')
+            cv_image = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+            return self._decode_image(cv_image)
+        except Exception as e:
+            return {'success': False, 'error': f'Failed to process image: {str(e)}'}
+
+    def decode_qr_from_pdf_bytes(self, pdf_bytes, max_pages=5):
+        """
+        Quishing chain: render PDF pages (PyMuPDF) and decode any QR
+        codes they contain. QR-in-PDF is the dominant quishing vector
+        because it bypasses email link scanners.
+        """
+        try:
+            import pymupdf
+        except Exception:
+            return {'success': False, 'error': 'PDF QR extraction unavailable (PyMuPDF not installed)'}
+        all_results = []
+        try:
+            with pymupdf.open(stream=pdf_bytes, filetype='pdf') as doc:
+                for page_no in range(min(len(doc), max_pages)):
+                    page = doc[page_no]
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+                    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                    if pix.n == 4:
+                        cv_image = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+                    elif pix.n == 3:
+                        cv_image = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+                    else:
+                        cv_image = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                    decoded = self._decode_image(cv_image)
+                    if decoded.get('success'):
+                        for r in decoded['results']:
+                            r['page'] = page_no + 1
+                            r['source'] = 'pdf'
+                        all_results.extend(decoded['results'])
+        except Exception as e:
+            return {'success': False, 'error': f'Failed to process PDF: {str(e)}'}
+        if not all_results:
+            return {'success': False, 'error': 'No QR code found in PDF pages'}
+        # de-duplicate by payload
+        seen, unique = set(), []
+        for r in all_results:
+            if r['data'] not in seen:
+                seen.add(r['data']); unique.append(r)
+        return {'success': True, 'count': len(unique), 'results': unique}
     
     def _decode_image(self, cv_image):
         """Decode QR code from OpenCV image"""
