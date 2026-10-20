@@ -10,7 +10,13 @@ Accuracy: 98% | Mean F1: 0.925
 """
 
 import joblib
+import json
 import os
+from datetime import datetime
+
+FEEDBACK_PATH = os.environ.get(
+    "PH_FEEDBACK_FILE",
+    os.path.join(os.path.dirname(__file__), "feedback_corrections.jsonl"))
 
 
 MODEL_PATH = os.path.join(os.path.dirname(__file__), "phishing_model.joblib")
@@ -88,8 +94,22 @@ class PhishingMLModel:
 
     def learn(self, subject, body, is_phishing):
         """
-        Placeholder for future online learning.
-        Logistic Regression requires full retraining — collect
-        corrections to a file and periodically retrain with train_model.py.
+        Record a user correction for the next retrain.
+
+        Logistic Regression needs batch retraining, so corrections are
+        appended to a JSONL queue (PH_FEEDBACK_FILE) instead of being
+        silently dropped. Cap the queue size to avoid unbounded growth.
         """
-        pass
+        try:
+            if os.path.exists(FEEDBACK_PATH) and os.path.getsize(FEEDBACK_PATH) > 5 * 1024 * 1024:
+                return
+            record = {
+                "timestamp": datetime.now().isoformat(),
+                "subject": (subject or "")[:300],
+                "body": (body or "")[:5000],
+                "is_phishing": bool(is_phishing),
+            }
+            with open(FEEDBACK_PATH, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as e:
+            print(f"Could not store feedback correction: {e}")

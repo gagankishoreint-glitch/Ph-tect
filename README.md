@@ -1,6 +1,6 @@
 # 🛡️ Ph-tect: Phishing Attack Detection and Prevention Tool
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.14-blue.svg)](https://www.python.org/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Course Project](https://img.shields.io/badge/Course-Computer%20Networks-red.svg)](#computer-networks-foundation)
 [![AI Architecture](https://img.shields.io/badge/AI-Dual%20ML%20Engine-brightgreen.svg)](#dual-ai-architecture)
@@ -59,10 +59,10 @@ To achieve high detection accuracy without over-relying on either content or net
 flowchart TD
     Input[Incoming Email or URL] --> Route{Data Type}
 
-    Route -->|Email Subject & Body| M1["Model 1: Email NLP Classifier\n• Algorithm: TF-IDF + Logistic Regression\n• Dataset: 5,572 Labeled Emails\n• Accuracy: 98% | Mean F1: 0.925"]
+    Route -->|Email Subject & Body| M1["Model 1: Email NLP Classifier\n• Algorithm: TF-IDF + Logistic Regression\n• Dataset: 5,572 labeled messages (UCI SMS spam corpus)\n• Accuracy: 98% | Mean F1: 0.925"]
     
     Route -->|URL & Protocol Attributes| FE[19-Feature Lexical & Network Extractor]
-    FE --> M2["Model 2: URL Structural Classifier\n• Algorithm: Random Forest Ensemble\n• Features: Shannon Entropy, Brand Lures, TLD Abuse\n• Accuracy: 100% | Mean F1: 0.971"]
+    FE --> M2["Model 2: URL Structural Classifier\n• Algorithm: Random Forest Ensemble\n• Features: Shannon Entropy, Brand Lures, TLD Abuse\n• Curated benchmark (168 URLs): 100% test | Mean F1: 0.988"]
 
     M1 --> Agg[Risk Scoring & Network Protocol Forensics Aggregator]
     M2 --> Agg
@@ -72,7 +72,8 @@ flowchart TD
 
 ### Model 1: Email Content NLP Classifier
 - **Script:** `train_model.py` | **Inference:** `ml_model.py`
-- **Corpus:** 5,572 labeled emails (UCI/Kaggle Spam & Phishing Dataset).
+- **Corpus:** 5,572 labeled messages from the UCI/Kaggle spam corpus (SMS-style spam/ham — see *Known limitations*).
+- A dedicated deterministic **BEC/payment-fraud intent engine** (`bec_analyzer.py`) covers no-link executive-impersonation and bank-detail-change fraud that a text classifier cannot see.
 - **Pipeline:** Sublinear TF-IDF vectorization (unigrams + bigrams, English stop words removed) paired with Logistic Regression (`class_weight='balanced'`).
 - **Results:** **98% test set accuracy**, **0.925 mean F1-score** across 5-fold cross-validation.
 
@@ -82,8 +83,9 @@ flowchart TD
   - **Lexical:** URL length, domain length, path length, count of dots, hyphens, underscores, slashes, and `@` symbols.
   - **Information Theory:** Shannon entropy of hostname (detects randomized DGA domains).
   - **Network & Brand Signals:** IPv4/IPv6 host detection, TLD risk abuse tier (`.xyz`, `.top`, `.click`, `.buzz`, etc.), brand impersonation in subdomains, and credential lure keywords.
-- **Algorithm:** Random Forest Classifier (100 estimators, balanced class weights).
-- **Results:** **100% test accuracy**, **0.971 mean F1-score** across 5-fold cross-validation.
+- **Algorithm:** Random Forest Classifier (100 estimators, balanced class weights), fused at inference with a deterministic **brand-identity engine** (`identity.py`: Unicode-confusable skeletons, typosquat edit distance, IDN/punycode decoding, `@`-userinfo tricks, shortener and trusted-platform abuse).
+- **Benchmark:** 168 curated URLs (84 legitimate / 84 phishing, including HTTPS homoglyph/typosquat adversarial cases and long legitimate hard negatives): **100% test accuracy (n=42)**, **0.988 mean F1** (shuffled stratified 5-fold CV). This is a curated benchmark, not a production-scale corpus — see *Known limitations*.
+- The fused verdict powers **every** URL surface: full analysis, quick check, bulk check, links inside emails, and QR-code destinations.
 
 ---
 
@@ -99,8 +101,12 @@ Ph-tect bridges detection and network defense by generating one-click prevention
    - Automatically generates Snort/Suricata NIDS signatures detecting HTTP `Host` headers and TLS `SNI` handshakes directed at known phishing domains.
 4. **Firewall Drop Script (`/export/firewall-rules`):**
    - Generates executable bash scripts utilizing Linux `iptables` to block packet exchange with malicious IP addresses.
-5. **Browser Extension (`browser-extension/`):**
-   - Chromium Manifest v3 extension allowing users to right-click links for instant background threat analysis before navigating.
+5. **Browser Blocklist (`/export/browser-blocklist`):**
+   - Chrome `declarativeNetRequest` rules (JSON) generated from your own high-risk scans (or explicit POST targets; `?demo=1` for samples).
+6. **STIX 2.1 Bundle (`/export/stix`):**
+   - Shareable indicator bundle for other defenders / threat-intel platforms.
+7. **Browser Extension (`browser-extension/`):**
+   - Chromium Manifest v3 extension: right-click any link for analysis, and **critical domains (score ≥ 80) are hard-blocked at click-time** via dynamic `declarativeNetRequest` rules. Server URL is configurable in the popup (default `http://localhost:5000`).
 
 ---
 
@@ -133,7 +139,11 @@ Ph-tect/
 │   ├── qr_scanner.py           # Quishing (QR code phishing) decoder
 │   └── history_feeds.py        # Threat feeds (OpenPhish / URLhaus) & scan history
 │
-├── browser-extension/          # Chromium Manifest v3 browser extension
+├── identity.py                 # Brand-impersonation / homoglyph / typosquat engine
+├── bec_analyzer.py             # BEC & payment-fraud intent engine
+├── security_utils.py           # SSRF guard + safe fetcher for attacker-controlled URLs
+├── tests/                      # pytest regression suite (adversarial + API tests)
+├── browser-extension/          # Chromium Manifest v3 browser extension (click-time blocking)
 ├── templates/                  # Web dashboard UI templates
 ├── static/                     # CSS stylesheets, JavaScript, and branding
 └── test_samples/               # Verified evaluation & demo test cases
@@ -174,9 +184,20 @@ python3 train_url_model.py
 ### 3. Launch the Application
 
 ```bash
-python3 app.py
+# Development
+python3 app.py            # debugger only if FLASK_DEBUG=1
+
+# Production (as in the Procfile)
+gunicorn app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
 ```
 Visit **`http://localhost:5000`** (or `http://localhost:5000/app`) in your browser to access the dashboard.
+
+### 4. Run the test suite
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
 
 ---
 
@@ -193,6 +214,10 @@ Visit **`http://localhost:5000`** (or `http://localhost:5000/app`) in your brows
 | `GET`  | `/export/snort-rules` | Download Snort/Suricata Network IDS rules (`.rules`). |
 | `GET`  | `/export/firewall-rules` | Download Linux `iptables` drop script (`.sh`). |
 | `POST` | `/generate-report` | Export a forensic PDF investigation report. |
+| `POST` | `/analyze-attachment` | Attachment analysis incl. magic-byte checks, embedded URLs and **QR codes inside PDFs/images (quishing chain)**. |
+| `POST` | `/scan-qr` | Decode a QR image and immediately score any decoded URL (ML + identity). |
+| `GET/POST` | `/export/browser-blocklist` | Chrome `declarativeNetRequest` block rules (`.json`). |
+| `GET/POST` | `/export/stix` | STIX 2.1 indicator bundle (`.json`). |
 
 ---
 
@@ -212,6 +237,28 @@ Pre-packaged test samples are included under `test_samples/` for evaluation:
    - Result: **0% Risk Score (SAFE)**.
 3. **`test_samples/sample_urls.json`**:
    - Curated list of malicious vs legitimate URLs for automated benchmarking.
+
+---
+
+## 🔒 Security model (the tool hardens itself too)
+
+A phishing scanner fetches attacker-controlled URLs — that makes SSRF the scanner's own biggest risk. Ph-tect therefore:
+
+- Resolves every target first and **refuses non-public destinations** (loopback, RFC-1918, link-local/cloud-metadata, reserved, non-80/443 ports); redirects are re-validated at every hop; response bodies are size-capped (`security_utils.py`). Set `PH_ALLOW_PRIVATE_URLS=1` only for local development against your own test target.
+- Webhook endpoints require `https://` **and** public resolution.
+- Scan history is **private per visitor** (anonymous cookie-scoped owner), stored with atomic locked writes.
+- Responses carry CSP / `nosniff` / frame / referrer / permissions headers; HSTS on HTTPS. All user-controlled strings are HTML-escaped in the dashboard. Uploads are capped (16 MB request / 10 MB attachment) with zip-bomb guards.
+- Production runs under **gunicorn** (see `Procfile`); the Flask debugger requires `FLASK_DEBUG=1`.
+
+## ⚠️ Known limitations (read before trusting a verdict)
+
+1. **Email ML corpus mismatch:** Model 1 was trained on SMS-style spam, not modern email phishing. It is one signal among several (rules + URL AI + identity + BEC intent). Retraining on a real phishing-email corpus is the top data priority.
+2. **URL benchmark scale:** Model 2's 168-URL curated benchmark (even with adversarial additions) cannot represent production phishing diversity. Treat its metrics as a regression gate, not a field accuracy claim; the roadmap is nightly OpenPhish/URLhaus/PhishTank ingestion at 100k+ scale.
+3. **Pasted headers can be forged:** the header analyzer displays a trust warning — `Authentication-Results` are only meaningful from your own provider's authserv-id. DKIM is parsed/alignment-checked, not yet cryptographically verified.
+4. **WHOIS needs port 43** and threat feeds need outbound HTTPS; where networks block them, those sections degrade explicitly instead of inventing data.
+5. Optional VirusTotal / Google Safe Browsing / AbuseIPDB checks activate only when you set `VIRUSTOTAL_API_KEY`, `GOOGLE_SAFE_BROWSING_KEY`, `ABUSEIPDB_API_KEY`.
+
+See `AUDIT_AND_ROADMAP.md` for the full pre-upgrade forensic audit and the research behind this design.
 
 ---
 

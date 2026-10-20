@@ -207,6 +207,25 @@
     </div>
     
     <div class="error" id="error" style="display: none;"></div>
+
+    <details style="margin-top:15px;background:#1e293b;border-radius:8px;padding:12px;">
+      <summary style="cursor:pointer;font-size:13px;">⚙️ Settings</summary>
+      <div style="margin-top:10px;">
+        <label style="font-size:12px;color:#94a3b8;">Ph-tect server URL</label>
+        <input type="text" id="apiBaseUrl" placeholder="http://localhost:5000"
+               style="width:100%;padding:8px 10px;background:#334155;border:1px solid #475569;border-radius:6px;color:#f1f5f9;font-size:12px;margin:6px 0 10px;">
+        <label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+          <input type="checkbox" id="autoBlock" checked>
+          Auto-block critical domains (score ≥ 80)
+        </label>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary" id="saveSettingsBtn" style="flex:1;">Save</button>
+          <button class="btn btn-secondary" id="clearBlocksBtn" style="flex:1;">Unblock all</button>
+        </div>
+        <div id="settingsStatus" style="font-size:12px;color:#94a3b8;margin-top:8px;"></div>
+        <div id="blockedList" style="font-size:11px;color:#fca5a5;margin-top:6px;word-break:break-all;"></div>
+      </div>
+    </details>
   </div>
   
   <div class="footer">

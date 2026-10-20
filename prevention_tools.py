@@ -7,9 +7,12 @@ Generates actionable prevention rules from detected malicious domains, URLs, and
 - Linux Packet Filter Rules (iptables / UFW)
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlparse
+import hashlib
 import ipaddress
+import json
+import uuid
 
 
 class PreventionExporter:
@@ -128,3 +131,73 @@ class PreventionExporter:
             lines.append(f"iptables -A OUTPUT -p tcp -d {ip} -j DROP")
             lines.append(f"iptables -A INPUT -s {ip} -j DROP")
         return "\n".join(lines)
+
+    def generate_browser_blocklist(self, items):
+        """
+        Chrome declarativeNetRequest dynamic rules (JSON).
+        The Ph-tect extension imports these to hard-block navigation
+        to confirmed phishing domains at click-time.
+        """
+        domains, ips = self.extract_indicators(items)
+        rules = []
+        for idx, host in enumerate(domains + ips, start=1):
+            rule_id = 10_000 + (int(hashlib.sha256(host.encode()).hexdigest()[:6], 16) % 800_000) + idx
+            rules.append({
+                "id": rule_id,
+                "priority": 1,
+                "action": {"type": "block"},
+                "condition": {
+                    "urlFilter": f"||{host}^",
+                    "resourceTypes": ["main_frame"],
+                },
+                "_phtect_indicator": host,
+            })
+        return json.dumps({
+            "generated_by": "Ph-tect",
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "indicators": domains + ips,
+            "rules": rules,
+        }, indent=2)
+
+    def generate_stix_bundle(self, items, confidence=85):
+        """STIX 2.1 bundle of indicator objects for threat-intel sharing."""
+        domains, ips = self.extract_indicators(items)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        objects = [{
+            "type": "identity",
+            "spec_version": "2.1",
+            "id": f"identity--{uuid.uuid5(uuid.NAMESPACE_URL, 'ph-tect')}",
+            "created": now, "modified": now,
+            "name": "Ph-tect", "identity_class": "system",
+        }]
+        identity_ref = objects[0]["id"]
+        for host in domains:
+            objects.append({
+                "type": "indicator", "spec_version": "2.1",
+                "id": f"indicator--{uuid.uuid5(uuid.NAMESPACE_URL, 'ph-tect:' + host)}",
+                "created": now, "modified": now,
+                "created_by_ref": identity_ref,
+                "name": f"Phishing domain: {host}",
+                "pattern": f"[domain-name:value = '{host}']",
+                "pattern_type": "stix", "valid_from": now,
+                "indicator_types": ["malicious-activity"], "confidence": confidence,
+                "labels": ["phishing"],
+            })
+        for ip in ips:
+            kind = "ipv6-addr" if ":" in ip else "ipv4-addr"
+            objects.append({
+                "type": "indicator", "spec_version": "2.1",
+                "id": f"indicator--{uuid.uuid5(uuid.NAMESPACE_URL, 'ph-tect:' + ip)}",
+                "created": now, "modified": now,
+                "created_by_ref": identity_ref,
+                "name": f"Phishing infrastructure IP: {ip}",
+                "pattern": f"[{kind}:value = '{ip}']",
+                "pattern_type": "stix", "valid_from": now,
+                "indicator_types": ["malicious-activity"], "confidence": confidence,
+                "labels": ["phishing"],
+            })
+        return json.dumps({
+            "type": "bundle",
+            "id": f"bundle--{uuid.uuid4()}",
+            "objects": objects,
+        }, indent=2)

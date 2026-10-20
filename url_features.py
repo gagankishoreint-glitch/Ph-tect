@@ -73,14 +73,21 @@ def extract_url_features(url):
     domain_parts = host.split('.')
     tld = domain_parts[-1] if domain_parts else ''
 
-    # Brand impersonation check
+    # Brand impersonation check — now skeleton-based (see identity.py):
+    # catches paypa1.com / g00gle.com / unicode lookalikes and apex
+    # lookalikes, not only exact brand strings buried in subdomains.
     brand_spoofed = 0
-    if len(domain_parts) > 2:
-        registered_apex = domain_parts[-2]
-        for brand in POPULAR_BRANDS:
-            if brand in host and brand != registered_apex:
-                brand_spoofed = 1
-                break
+    try:
+        from identity import analyze_identity
+        if analyze_identity(url)["score"] >= 62:
+            brand_spoofed = 1
+    except Exception:
+        if len(domain_parts) > 2:
+            registered_apex = domain_parts[-2]
+            for brand in POPULAR_BRANDS:
+                if brand in host and brand != registered_apex:
+                    brand_spoofed = 1
+                    break
 
     # Suspicious keywords count in URL
     kw_count = sum(1 for kw in SUSPICIOUS_KEYWORDS if kw in full_url)

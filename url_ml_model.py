@@ -41,7 +41,7 @@ class URLPhishingMLModel:
         top_factors = []
 
         if features['brand_spoofed']:
-            top_factors.append("Brand name detected in subdomain/path mimicking legitimate service")
+            top_factors.append("Brand impersonation / lookalike domain mimicking a legitimate service")
         if features['is_ip']:
             top_factors.append("Host is a raw numerical IP address instead of registered domain")
         if features['suspicious_tld']:

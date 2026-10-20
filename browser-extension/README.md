@@ -1,39 +1,39 @@
-# 🛡️ Phishing Link Analyzer - Browser Extension
+# 🛡️ Ph-tect Link Analyzer — Browser Extension v2
 
-A Chrome/Edge browser extension that lets you right-click any link to analyze it for phishing threats.
+Chrome/Edge (Manifest v3) extension: right-click any link to analyze it
+for phishing before you navigate — and **critical domains (score ≥ 80)
+are hard-blocked at click-time** in your browser.
 
 ## Installation
 
-1. Open Chrome and go to `chrome://extensions/`
-2. Enable "Developer mode" (toggle in top right)
-3. Click "Load unpacked"
-4. Select this `browser-extension` folder
+1. Start Ph-tect (`python3 app.py` or your deployment).
+2. Open Chrome → `chrome://extensions/`
+3. Enable "Developer mode" (top right)
+4. Click "Load unpacked" → select this `browser-extension` folder
+   (icons are included).
 
-## Before Using
+## Configure your server
 
-Add icons to the `icons/` folder:
-- `icon16.png` - 16x16 pixels
-- `icon48.png` - 48x48 pixels  
-- `icon128.png` - 128x128 pixels
+Click the extension icon → ⚙️ Settings:
 
-You can download shield icons from https://favicon.io/emoji-favicons/shield/
+- **Ph-tect server URL** — default `http://localhost:5000`. Point it at
+  your own deployment (for non-localhost/Render hosts, add the origin to
+  `host_permissions` in `manifest.json` first).
+- **Auto-block critical domains** — when a checked domain scores ≥ 80,
+  a `declarativeNetRequest` rule blocks main-frame navigation to it.
+  Use **Unblock all** to clear every block.
 
 ## Usage
 
-### Right-Click Menu
-1. Right-click any link on a webpage
-2. Select "🛡️ Analyze Link for Phishing"
-3. A notification will show the result
-
-### Popup
-1. Click the extension icon
-2. Paste any URL
-3. Click "Analyze" or "Quick"
+- **Right-click a link** → "🛡️ Analyze Link for Phishing" (full) or
+  "⚡ Quick Check Link" (fast ML + identity). A notification shows the
+  verdict; open the popup for findings.
+- **Popup** → paste any URL → Analyze / Quick.
 
 ## Files
 
-- `manifest.json` - Extension configuration
-- `background.js` - Background service worker
-- `popup.html` - Popup UI
-- `popup.js` - Popup logic
-- `icons/` - Extension icons
+- `manifest.json` — extension configuration (MV3, notifications +
+  declarativeNetRequest permissions)
+- `background.js` — service worker: context menus, analysis, blocking
+- `popup.html` / `popup.js` — popup UI + settings
+- `icons/` — extension icons
