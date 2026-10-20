@@ -174,10 +174,14 @@
 </head>
 <body>
   <div class="header">
-    <h1>🛡️ Phishing Link Analyzer</h1>
+    <h1>🛡️ Ph-tect Guard</h1>
   </div>
   
   <div class="content">
+    <div id="pageStatus" style="background:#1e293b;border-radius:8px;padding:11px 13px;font-size:12.5px;margin-bottom:13px;color:#cbd5e1;">
+      <b>This tab:</b> <span id="pageVerdict">checking…</span>
+      <div id="guardStats" style="margin-top:5px;color:#94a3b8;font-size:11.5px;"></div>
+    </div>
     <div class="input-group">
       <input type="text" id="urlInput" placeholder="Paste URL to analyze...">
     </div>
@@ -214,10 +218,26 @@
         <label style="font-size:12px;color:#94a3b8;">Ph-tect server URL</label>
         <input type="text" id="apiBaseUrl" placeholder="http://localhost:5000"
                style="width:100%;padding:8px 10px;background:#334155;border:1px solid #475569;border-radius:6px;color:#f1f5f9;font-size:12px;margin:6px 0 10px;">
+        <label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+          <input type="checkbox" id="webmailGuard" checked>
+          📧 Analyse opened emails in webmail (Gmail/Outlook…)
+        </label>
+        <label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+          <input type="checkbox" id="pageGuard" checked>
+          🌐 Guard all web pages &amp; link clicks (asks site access)
+        </label>
+        <label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:8px;">
+          <input type="checkbox" id="interstitial" checked>
+          ⛔ Show full-page warning before dangerous sites
+        </label>
         <label style="font-size:12px;display:flex;gap:8px;align-items:center;margin-bottom:10px;">
           <input type="checkbox" id="autoBlock" checked>
           Auto-block critical domains (score ≥ 80)
         </label>
+        <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;line-height:1.5;">
+          🔒 Privacy: only the opened email / checked links go to <i>your</i> Ph-tect server.
+          Nothing is stored server-side for extension checks, and nothing is sent anywhere else.
+        </div>
         <div style="display:flex;gap:8px;">
           <button class="btn btn-primary" id="saveSettingsBtn" style="flex:1;">Save</button>
           <button class="btn btn-secondary" id="clearBlocksBtn" style="flex:1;">Unblock all</button>
@@ -229,7 +249,8 @@
   </div>
   
   <div class="footer">
-    Right-click any link → "Analyze Link for Phishing"
+    Right-click any link → "Analyze Link for Phishing"<br>
+    Ph-tect Guard v3 · Gagan Kishore &amp; Akshat Dubey
   </div>
 
   <script src="popup.js"></script>

@@ -1,26 +1,70 @@
 {
   "manifest_version": 3,
-  "name": "Ph-tect Link Analyzer",
-  "version": "2.0.0",
-  "description": "Right-click any link to analyze it for phishing threats using Ph-tect, and hard-block confirmed phishing domains at click-time",
-  "author": "Gagan Kishore",
+  "name": "Ph-tect Guard — Email & Web Phishing Shield",
+  "version": "3.0.0",
+  "description": "Reads the email you open and the pages you visit, scores them with Ph-tect AI before you click, and blocks credential-harvesting sites at click-time.",
+  "author": "Gagan Kishore & Akshat Dubey",
   "permissions": [
     "contextMenus",
     "activeTab",
     "storage",
     "notifications",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "webNavigation",
+    "scripting"
   ],
   "host_permissions": [
+    "https://mail.google.com/*",
+    "https://outlook.live.com/*",
+    "https://outlook.office.com/*",
+    "https://outlook.office365.com/*",
+    "https://mail.yahoo.com/*",
+    "https://mail.proton.me/*",
+    "https://mail.protonmail.com/*",
     "https://*.onrender.com/*",
     "http://localhost:5000/*",
     "http://127.0.0.1:5000/*"
   ],
+  "optional_host_permissions": [
+    "*://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://mail.google.com/*",
+        "https://outlook.live.com/*",
+        "https://outlook.office.com/*",
+        "https://outlook.office365.com/*",
+        "https://mail.yahoo.com/*",
+        "https://mail.proton.me/*",
+        "https://mail.protonmail.com/*",
+        "http://localhost:5000/demo/*",
+        "http://127.0.0.1:5000/demo/*"
+      ],
+      "js": ["guard_core.js", "guard_ui.js", "content_webmail.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost:5000/demo/*",
+        "http://127.0.0.1:5000/demo/*"
+      ],
+      "js": ["guard_core.js", "guard_ui.js", "content_page.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["warning.html"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
+    "default_title": "Ph-tect Guard",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

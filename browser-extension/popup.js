@@ -3,12 +3,28 @@ const DEFAULT_API_BASE_URL = 'http://localhost:5000';
 let API_BASE_URL = DEFAULT_API_BASE_URL;
 
 async function loadApiBaseUrl() {
-  const data = await chrome.storage.local.get(['apiBaseUrl', 'autoBlock', 'blockedHosts']);
+  const data = await chrome.storage.local.get(['apiBaseUrl', 'autoBlock', 'blockedHosts', 'pageGuard', 'webmailGuard', 'interstitial', 'stats']);
   API_BASE_URL = (data.apiBaseUrl || DEFAULT_API_BASE_URL).replace(/\/+$/, '');
   const input = document.getElementById('apiBaseUrl');
   if (input) input.value = data.apiBaseUrl || '';
   const toggle = document.getElementById('autoBlock');
   if (toggle) toggle.checked = data.autoBlock !== false;
+  for (const id of ['pageGuard', 'webmailGuard', 'interstitial']) {
+    const t = document.getElementById(id);
+    if (t) t.checked = data[id] !== false;
+  }
+  const stats = data.stats || {};
+  const statsEl = document.getElementById('guardStats');
+  if (statsEl) statsEl.textContent =
+    `Scanned: ${stats.pages || 0} pages · ${stats.emails || 0} emails · ${stats.links || 0} link batches — stopped ${stats.blocked || 0} dangerous site(s).`;
+  // This tab's verdict (stored by the background worker on navigation)
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const v = tab && await chrome.runtime.sendMessage({ action: 'getPageVerdict', tabId: tab.id });
+    const el = document.getElementById('pageVerdict');
+    if (el) el.textContent = v ? `${v.level} — ${v.score}/100` : 'no verdict yet (reload the page)';
+    if (el && v) el.style.color = v.score >= 60 ? '#f87171' : v.score >= 35 ? '#fbbf24' : '#34d399';
+  } catch (e) { /* popup contexts */ }
   const blocked = Object.keys(data.blockedHosts || {});
   const list = document.getElementById('blockedList');
   if (list) list.textContent = blocked.length ? `⛔ Blocked: ${blocked.join(', ')}` : '';
@@ -27,8 +43,23 @@ document.addEventListener('DOMContentLoaded', async () => {
   const saveBtn = document.getElementById('saveSettingsBtn');
   if (saveBtn) saveBtn.addEventListener('click', async () => {
     const val = document.getElementById('apiBaseUrl').value.trim().replace(/\/+$/, '');
-    const autoBlock = document.getElementById('autoBlock').checked;
-    await chrome.storage.local.set({ apiBaseUrl: val || DEFAULT_API_BASE_URL, autoBlock });
+    const pageGuard = document.getElementById('pageGuard').checked;
+    if (pageGuard) {
+      // Optional-permission flow: ask for all-sites access only when the
+      // user explicitly enables page guarding (MV3 least-privilege).
+      const granted = await chrome.permissions.request({ origins: ['*://*/*'] }).catch(() => false);
+      if (!granted) document.getElementById('pageGuard').checked = false;
+    } else {
+      await chrome.permissions.remove({ origins: ['*://*/*'] }).catch(() => {});
+    }
+    await chrome.storage.local.set({
+      apiBaseUrl: val || DEFAULT_API_BASE_URL,
+      autoBlock: document.getElementById('autoBlock').checked,
+      pageGuard: document.getElementById('pageGuard').checked,
+      webmailGuard: document.getElementById('webmailGuard').checked,
+      interstitial: document.getElementById('interstitial').checked
+    });
+    await chrome.runtime.sendMessage({ action: 'syncPageGuard' }).catch(() => {});
     API_BASE_URL = val || DEFAULT_API_BASE_URL;
     document.getElementById('settingsStatus').textContent = '✅ Settings saved';
   });

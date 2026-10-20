@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>🛡️ Ph-tect — Dangerous site blocked</title>
+<style>
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:linear-gradient(160deg,#1c0a0a,#450a0a 55%,#7f1d1d); font-family:system-ui,'Segoe UI',Arial,sans-serif; color:#fff; }
+  .card { max-width:640px; width:92%; background:rgba(10,10,14,.55); border:1px solid rgba(255,255,255,.14);
+          border-radius:20px; padding:38px 40px; box-shadow:0 30px 90px rgba(0,0,0,.6); }
+  .icon { font-size:52px; text-align:center; }
+  h1 { text-align:center; margin:8px 0 6px; font-size:28px; }
+  .sub { text-align:center; color:#fca5a5; margin:0 0 18px; }
+  .url { background:#fff; color:#7f1d1d; border-radius:12px; padding:13px 16px; font-family:ui-monospace,Consolas,monospace;
+         font-weight:700; word-break:break-all; text-align:center; font-size:15px; }
+  .score { text-align:center; font-size:44px; font-weight:800; margin:16px 0 0; }
+  ul { line-height:1.6; color:#fee2e2; font-size:15px; }
+  .row { display:flex; gap:12px; margin-top:22px; }
+  button { flex:1; padding:14px; border-radius:12px; border:0; font-size:15px; font-weight:700; cursor:pointer; }
+  #back { background:#16a34a; color:#fff; }
+  #proceed { background:transparent; color:#fca5a5; border:1.5px solid #f87171; }
+  #proceed:disabled { opacity:.45; cursor:not-allowed; }
+  label { display:flex; gap:9px; align-items:flex-start; font-size:13.5px; color:#fecaca; margin-top:16px; cursor:pointer; }
+  .fine { text-align:center; color:rgba(255,255,255,.55); font-size:12px; margin-top:16px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">🛡️</div>
+    <h1>Ph-tect blocked this site</h1>
+    <p class="sub">You were about to visit a page that our AI + identity engines classify as phishing.</p>
+    <div class="url" id="url">…</div>
+    <div class="score"><span id="score">–</span><span style="font-size:20px;color:#fca5a5">/100 risk</span></div>
+    <ul id="reasons"></ul>
+
+    <div class="row">
+      <button id="back">← Take me back to safety</button>
+      <button id="proceed" disabled>Visit anyway</button>
+    </div>
+    <label><input type="checkbox" id="ack">
+      <span>I understand this site may steal passwords or money, I have read the exact address above character-by-character, and I still want to continue. <span id="countdown"></span></span>
+    </label>
+    <p class="fine">Ph-tect Guard · If you meant to open your bank/PayPal/email, close this tab and type the address yourself.<br>
+    Computer Networks course project by Gagan Kishore &amp; Akshat Dubey.</p>
+  </div>
+<script src="warning.js"></script>
+</body>
+</html>

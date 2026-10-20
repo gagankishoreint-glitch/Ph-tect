@@ -353,3 +353,74 @@ def test_model_cards_report_90_percent_plus():
     assert email_card["evaluation"]["accuracy"] >= 0.90
     assert url_card["data"]["balanced_pool"] >= 50000
     assert email_card["data"]["messages_unique"] >= 50000
+
+
+# ------------------------------------------- extension API (Ph-tect Guard v3)
+def test_extension_email_check_flags_phish_and_clears_ham(client):
+    phish = client.post("/api/extension/email-check", json={
+        "sender": "PayPal Security <security@paypal-secure-alerts.xyz>",
+        "subject": "URGENT: Your PayPal account has been limited — verify now",
+        "body": "We detected unusual activity and your account has been suspended. "
+                "Confirm your password within 24 hours.",
+        "links": [{"href": "http://paypal-verify.xyz/login", "text": "Verify Account (www.paypal.com)"}],
+        "source": "demo"})
+    assert phish.status_code == 200
+    d = phish.get_json()
+    assert d["verdict"] == "PHISHING" and d["danger_score"] >= 60
+    assert d["link_verdicts"] and d["link_verdicts"][0]["score"] >= 60
+    assert d["stored"] is False  # privacy contract: nothing persisted
+
+    ham = client.post("/api/extension/email-check", json={
+        "sender": "GitHub <notifications@github.com>",
+        "subject": "[Ph-tect] Pull request merged",
+        "body": "Your pull request was successfully merged into main.",
+        "links": [{"href": "https://github.com/gagankishoreint-glitch/Ph-tect/pull/1",
+                   "text": "View the pull request on github.com"}]})
+    d = ham.get_json()
+    assert d["verdict"] == "SAFE" and d["danger_score"] <= 35
+
+
+def test_extension_email_check_detects_bec_without_links(client):
+    r = client.post("/api/extension/email-check", json={
+        "sender": "CEO John Smith <ceo.john.smith.company@gmail.com>",
+        "subject": "Quick confidential task",
+        "body": "I need you to process an urgent wire transfer today. Keep this confidential, do not call me.",
+        "links": []})
+    d = r.get_json()
+    assert d["bec_score"] >= 70 and d["verdict"] == "PHISHING"
+
+
+def test_extension_page_check_blocks_cloned_login(client):
+    r = client.post("/api/extension/page-check", json={
+        "url": "http://paypal-verify.xyz/login",
+        "title": "Log in to your PayPal account",
+        "signals": {"has_password_form": True, "form_action_host": "paypal-verify.xyz",
+                    "brand_mentions": ["paypal"]}})
+    d = r.get_json()
+    assert d["action"] == "block" and d["danger_score"] >= 80
+
+    ok = client.post("/api/extension/page-check", json={
+        "url": "https://www.paypal.com/signin", "title": "Log in to your PayPal account",
+        "signals": {"has_password_form": True, "form_action_host": "www.paypal.com",
+                    "brand_mentions": ["paypal"]}})
+    assert ok.get_json()["action"] == "allow"
+
+
+def test_extension_link_check_batch_and_validation(client):
+    r = client.post("/api/extension/link-check", json={
+        "urls": ["https://github.com", "https://paypa1.com/login", "not-a-url", "ftp://x/y"]})
+    d = r.get_json()
+    assert len(d["results"]) == 2
+    by_url = {x["url"]: x for x in d["results"]}
+    assert by_url["https://github.com"]["score"] <= 20
+    assert by_url["https://paypa1.com/login"]["score"] >= 80
+    assert client.post("/api/extension/link-check", json={"urls": "x"}).status_code == 400
+    assert client.post("/api/extension/email-check", json={}).status_code == 400
+    assert client.post("/api/extension/page-check", json={}).status_code == 400
+
+
+def test_demo_pages_render(client):
+    inbox = client.get("/demo/inbox")
+    assert inbox.status_code == 200 and b"paypal-verify.xyz" in inbox.data
+    login = client.get("/demo/fake-login")
+    assert login.status_code == 200 and b'Type="password"' in login.data.lower().replace(b' ', b'') or b'password' in login.data.lower()

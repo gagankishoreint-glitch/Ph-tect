@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Log in to your PayPal account</title>
+<style>
+  body { margin:0; font-family: Arial, sans-serif; background:#f5f7fa; }
+  .card { max-width:400px; margin:70px auto; background:#fff; border-radius:12px; box-shadow:0 4px 24px rgba(0,0,0,.10); padding:34px 30px; text-align:center; }
+  .logo { font-size:30px; font-weight:800; color:#003087; font-style:italic; }
+  .logo span { color:#0070e0; }
+  h1 { font-size:20px; color:#2c2e2f; font-weight:500; }
+  input { width:100%; padding:13px; margin:8px 0; border:1px solid #cbd2d6; border-radius:6px; font-size:15px; box-sizing:border-box; }
+  button { width:100%; padding:13px; background:#0070ba; color:#fff; border:0; border-radius:24px; font-size:16px; font-weight:700; cursor:pointer; }
+  .simbar { position:fixed; left:0; right:0; bottom:0; background:#111827; color:#fbbf24; text-align:center; padding:9px; font-size:13px; font-weight:700; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">Pay<span>Pal</span></div>
+    <h1>Log in to your account</h1>
+    <form id="loginForm" action="/demo/fake-login" method="get">
+      <input type="email" name="email" placeholder="Email or mobile number" autocomplete="off">
+      <input type="password" name="password" placeholder="Password" autocomplete="off">
+      <button type="submit">Log In</button>
+    </form>
+    <p style="font-size:13px;color:#0070ba">Forgot password?</p>
+  </div>
+  <div class="simbar">⚠️ PH-TECT TRAINING SIMULATION of a cloned login page — never enter real credentials. Nothing is collected or sent.</div>
+<script>
+  document.getElementById('loginForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    alert('SIMULATION: in a real attack your credentials would now be stolen. No data was sent anywhere.');
+  });
+</script>
+</body>
+</html>
