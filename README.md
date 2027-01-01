@@ -1,9 +1,19 @@
-# 🛡️ Ph-tect: Phishing Attack Detection and Prevention Tool
+# 🛡️ Ph-tect — phishing triage for blue teams
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Course Project](https://img.shields.io/badge/Course-Computer%20Networks-red.svg)](#computer-networks-foundation)
-[![AI Architecture](https://img.shields.io/badge/AI-Dual%20ML%20Engine-brightgreen.svg)](#dual-ai-architecture)
+[![Tests](https://img.shields.io/badge/tests-109%20pytest%20%2B%206%20node-brightgreen.svg)](tests/)
+[![Blue Team](https://img.shields.io/badge/Blue%20Team-defensive%20only-1f6feb.svg)](SECURITY.md)
+[![No Offensive Capability](https://img.shields.io/badge/offensive%20capability-none-critical.svg)](tests/test_no_offensive_capability.py)
+
+> **Detection → evidence → containment → detection content.**
+> One verdict engine, eight enforcement formats, a case file per incident — and
+> **no offensive capability**, enforced by a test, not a promise.
+
+**This project is defensive by construction.** It reads attacker infrastructure
+and never interacts with it: no exploit code, no phishing kit, no credential
+capture, no proxy or anonymity service. That is a hard constraint with a CI test
+behind it (`tests/test_no_offensive_capability.py`) — see [`SECURITY.md`](SECURITY.md).
 
 > **Authors:** Gagan Kishore ([@gagankishoreint-glitch](https://github.com/gagankishoreint-glitch)) & Akshat Dubey
 > **Course:** Computer Networks  
@@ -24,6 +34,24 @@ the forced-attention click warning, the cloned-login page banner, the full-page
 warning interstitial — and the exact commands to verify everything yourself.
 No Gmail account needed: the server ships safe simulations at `/demo/inbox`
 and `/demo/fake-login`.
+
+---
+
+## 🆕 What v4 changed (and why it matters)
+
+Priority was **trust in the number**, not more detectors.
+
+| Change | Why it matters | Proof |
+|---|---|---|
+| **One verdict engine** (`scoring.py`) with stable evidence codes | The same URL used to score differently in the extension and the dashboard. Now the score *is* `max(evidence weights)` and can be reconstructed from the response. | `test_verdict_is_identical_across_surfaces` |
+| **Case files** (`/api/cases`, SOC tab) | A scan answered "is this bad?"; a case answers "what did we see, decide, and do — and who can prove it". | `test_case_lifecycle` |
+| **Sigma + YARA exports** | Suricata was the only IDS format; Sigma is what blue teams actually deploy, YARA covers the attachment chain. | `test_sigma_export_is_valid_yaml` |
+| **Indicator sanitation** | Generated rules/hosts/STIX are pasted into production sensors. A `"` or `;` in a scanned URL used to break out of the rule. Invalid indicators are now **rejected and counted**. | `test_generators_reject_hostile_indicators` |
+| **Quality loop** (`/api/quality`) | `/feedback` stored corrections nobody read. Now: model-vs-analyst agreement, verdict mix, which evidence codes actually fire — with a `retrain` verdict. | `test_quality_flags_retrain_when_model_disagrees` |
+| **SSRF guard hardened** | `100.64.0.0/10` (CGNAT/Tailscale) was treated as public; now `ip.is_global`. | `test_ssrf_guard_uses_is_global` |
+| **Victim data stays local** | VirusTotal/Safe Browsing received full URLs including query strings. Now query-stripped unless `PH_SHARE_FULL_URLS=1`. | `test_third_party_redaction_strips_victim_data` |
+| **No debugger by default** | `python app.py` bound the Werkzeug debugger to `0.0.0.0`. Now `FLASK_DEBUG=1` is required and it binds `127.0.0.1`. | `test_debugger_is_off_by_default` |
+| **Opaque errors** | 31 handlers returned `str(e)` (paths, internals). Now a correlation id is returned and the stack trace is logged. | `test_server_errors_do_not_leak_internals` |
 
 ---
 
@@ -118,7 +146,17 @@ Ph-tect bridges detection and network defense by generating one-click prevention
    - Chrome `declarativeNetRequest` rules (JSON) generated from your own high-risk scans (or explicit POST targets; `?demo=1` for samples).
 6. **STIX 2.1 Bundle (`/export/stix`):**
    - Shareable indicator bundle for other defenders / threat-intel platforms.
-7. **Browser Extension — Ph-tect Guard v3 (`browser-extension/`):**
+7. **Sigma Rules (`/export/sigma-rules`):**
+   - Multi-document Sigma 2 YAML for DNS, proxy and firewall logsources — the
+     format Splunk, Elastic and Sentinel backends consume.
+8. **YARA Rules (`/export/yara-rules`):**
+   - Rules matching indicators inside e-mail bodies, PDF/Office attachments and
+     decoded QR payloads (ASCII + wide), extending the attachment analyzer.
+9. **Case Files (`/api/cases`):**
+   - Every high-risk scan becomes a case with verdict, evidence codes, IOCs,
+     containment actions and an append-only analyst log, exportable as a bundle
+     for a ticket or report appendix.
+10. **Browser Extension — Ph-tect Guard v3 (`browser-extension/`):**
    - **Webmail sentinel:** on Gmail/Outlook/Yahoo/Proton it reads the *opened* email (sender, subject, body, link hrefs) straight from the page and injects a fused ML + BEC + per-link verdict banner **before you can act on it**; risky links are badged and their clicks intercepted with a forced-attention warning that reveals the real destination.
    - **Page sentinel:** detects credential-harvesting pages from DOM structure (password form + brand on the wrong domain, cross-domain form posts) and warns *before you type*; outbound links are batch-scored and click-guarded.
    - **Click-time interstitial:** CRITICAL hosts are redirected by `declarativeNetRequest` to a full-page warning (acknowledgement + 5 s delay to proceed; hard block when site access isn't granted). Instant offline heuristics cover lookalikes/`@`-tricks/IP hosts when the server is down.
@@ -160,8 +198,14 @@ Ph-tect/
 │
 ├── identity.py                 # Brand-impersonation / homoglyph / typosquat engine
 ├── bec_analyzer.py             # BEC & payment-fraud intent engine
-├── security_utils.py           # SSRF guard + safe fetcher for attacker-controlled URLs
-├── tests/                      # pytest regression suite (adversarial + API tests)
+├── scoring.py                  # THE verdict engine: evidence codes -> score/level/action
+├── cases.py                    # Incident case files (verdict, IOCs, actions, bundle)
+├── quality.py                  # Feedback loop: model/analyst agreement, evidence use
+├── security_utils.py           # SSRF guard, safe fetcher, third-party URL redaction
+├── SECURITY.md                 # Disclosure policy + no-offensive-capability contract
+├── ROADMAP_v2.md               # Blue-team roadmap: artifact + proof + metric per item
+├── docs/ARCHITECTURE.md        # Pipeline, the score formula, trust boundaries
+├── tests/                      # 109 pytest tests (adversarial, API, capability, invariant)
 ├── browser-extension/          # Ph-tect Guard v3 — webmail + page sentinel (MV3)
 ├── docs/                       # Demo video, poster and GIF for this README
 ├── templates/                  # Web dashboard UI templates
@@ -219,8 +263,15 @@ Visit **`http://localhost:5000`** (or `http://localhost:5000/app`) in your brows
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q
+pytest -q                                # 109 tests, fully offline
+node --test browser-extension/tests/*.test.js     # 6 extension tests
+ruff check .                             # correctness lint
 ```
+
+The suite is offline by design: no test depends on DNS, WHOIS or a live site, so
+CI is deterministic. Network behaviour is covered by fixtures and by validating
+the *artifacts* (Sigma YAML is parsed, indicators are re-sanitised, SSRF ranges
+are asserted).
 
 ---
 
@@ -241,6 +292,17 @@ pytest -q
 | `POST` | `/scan-qr` | Decode a QR image and immediately score any decoded URL (ML + identity). |
 | `GET/POST` | `/export/browser-blocklist` | Chrome `declarativeNetRequest` block rules (`.json`). |
 | `GET/POST` | `/export/stix` | STIX 2.1 indicator bundle (`.json`). |
+| `GET/POST` | `/export/sigma-rules` | Sigma 2 detection rules (`.yml`) for DNS/proxy/firewall. |
+| `GET/POST` | `/export/yara-rules` | YARA rules for attachments and decoded QR payloads (`.yar`). |
+| `GET/POST` | `/api/cases` | List cases (GET) or open one from a finished analysis (POST). |
+| `GET` | `/api/cases/<id>` | One case; `?format=bundle` returns the archival bundle. |
+| `POST` | `/api/cases/<id>/action` | Append an analyst action (containment / escalation). |
+| `GET` | `/api/quality` | Feedback-loop metrics: agreement, verdict mix, evidence frequency. |
+| `GET` | `/api/capabilities` | Machine-readable manifest (surfaces, exports, evidence codes, limits). |
+
+Every export returns `X-Ph-Tect-Indicators` and `X-Ph-Tect-Rejected`: indicators
+that cannot be a literal hostname or IP are dropped rather than escaped, so a
+generated rule can never be shaped by the content it is meant to block.
 
 ---
 
@@ -271,7 +333,33 @@ A phishing scanner fetches attacker-controlled URLs — that makes SSRF the scan
 - Webhook endpoints require `https://` **and** public resolution.
 - Scan history is **private per visitor** (anonymous cookie-scoped owner), stored with atomic locked writes.
 - Responses carry CSP / `nosniff` / frame / referrer / permissions headers; HSTS on HTTPS. All user-controlled strings are HTML-escaped in the dashboard. Uploads are capped (16 MB request / 10 MB attachment) with zip-bomb guards.
-- Production runs under **gunicorn** (see `Procfile`); the Flask debugger requires `FLASK_DEBUG=1`.
+- Indicators written into generated defenses are **validated, never escaped**: hostnames are IDNA-normalised and matched against a strict allowlist, so a quote, semicolon or newline arriving from a scanned URL cannot break out of a Suricata rule, an `/etc/hosts` line, a STIX pattern or a YARA string.
+- **No victim URL leaves the box with its query string.** Threat-intel lookups send `scheme://host/path` only (opt in with `PH_SHARE_FULL_URLS=1`), because a phishing link often carries the victim's address or a reset token.
+- **Errors are opaque.** Handlers log the exception and return a correlation id — never `str(e)` with server paths.
+- Production runs under **gunicorn** (see `Procfile`); `python app.py` binds `127.0.0.1` unless `FLASK_DEBUG=1` is set explicitly, and `PH_TRUST_PROXY=1` is required before `X-Forwarded-For` is honoured (otherwise every user would share one rate-limit bucket).
+- **No offensive capability**, enforced by `tests/test_no_offensive_capability.py`: no shell invocation, no credential-carrying POST, no anonymity/proxy service, and the training-simulation page is asserted to be non-functional (`SECURITY.md`).
+
+### Environment variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` / `PH_HOST` | `5000` / `127.0.0.1` | Bind address (gunicorn ignores `PH_HOST`). |
+| `FLASK_DEBUG` | unset | `1` enables the debugger **and** binds `0.0.0.0`. Never on a reachable host. |
+| `PH_TRUST_PROXY` | unset | `1` honours one `X-Forwarded-For` hop (required behind Render/Heroku/nginx). |
+| `PH_LIMITER_STORAGE` | `memory://` | Set `redis://…` for more than one worker. |
+| `PH_MAX_CONTENT_MB` | `16` | Request body cap (attachments are separately capped at 10 MB). |
+| `PH_HISTORY_FILE` | `scan_history.json` | Per-visitor scan metadata. |
+| `PH_CASE_DIR` / `PH_CASE_TTL_DAYS` / `PH_MAX_CASES` | `cases` / `30` / `2000` | Case storage, retention and cap. |
+| `PH_AUTO_CASE` / `PH_CASE_THRESHOLD` | `1` / `40` | Auto-open a case at or above this score. |
+| `PH_FEEDBACK_FILE` | `feedback_corrections.jsonl` | Analyst corrections consumed by `/api/quality`. |
+| `PH_QUALITY_FLOOR` | `0.80` | Agreement below this returns `"verdict": "retrain"`. |
+| `PH_ALLOW_PRIVATE_URLS` | unset | Local development only — disables the SSRF guard. |
+| `PH_SHARE_FULL_URLS` | unset | `1` sends full URLs (incl. query) to threat-intel APIs. |
+| `PH_DEMO_MODE` | `1` | `0` removes the simulation pages. |
+| `PH_LOG_LEVEL` | `INFO` | Server log level. |
+| `VIRUSTOTAL_API_KEY` / `GOOGLE_SAFE_BROWSING_KEY` / `ABUSEIPDB_API_KEY` | unset | Optional third-party intel. |
+| `SLACK_WEBHOOK_URL` | unset | Default alert destination. |
+| `PH_DATASET_DIR`, `PH_TRAIN_WORKERS`, `PH_URL_*`, `PH_EMAIL_MAX_CHARS` | — | Training scripts only. |
 
 ## ⚠️ Known limitations (read before trusting a verdict)
 
@@ -279,9 +367,14 @@ A phishing scanner fetches attacker-controlled URLs — that makes SSRF the scan
 2. **URL-string ML cannot judge every trusted-host page:** URL evidence cannot prove that a document/app hosted on a genuine platform is malicious; content/AiTM/visual checks and user caution still matter.
 3. **Pasted headers can be forged:** the header analyzer displays a trust warning — `Authentication-Results` are only meaningful from your own provider's authserv-id. DKIM is parsed/alignment-checked, not yet cryptographically verified.
 4. **WHOIS needs port 43** and threat feeds need outbound HTTPS; where networks block them, those sections degrade explicitly instead of inventing data.
-5. Optional VirusTotal / Google Safe Browsing / AbuseIPDB checks activate only when you set `VIRUSTOTAL_API_KEY`, `GOOGLE_SAFE_BROWSING_KEY`, `ABUSEIPDB_API_KEY`.
+5. Optional VirusTotal / Google Safe Browsing / AbuseIPDB checks activate only when you set `VIRUSTOTAL_API_KEY`, `GOOGLE_SAFE_BROWSING_KEY`, `ABUSEIPDB_API_KEY`. Their responses are signals, never authority: the deterministic engine and evidence codes stay the source of the verdict.
+6. **Single-node storage.** History and cases are JSON on disk (atomic writes, thread-locked). Fine for one worker; add SQLite/Redis before scaling out (roadmap 4.2).
+7. **Rate limiting is per-process by default.** `memory://` means N workers = N× the limit; set `PH_LIMITER_STORAGE`.
+8. **Quality metrics need labels.** `/api/quality` reports *model-vs-analyst agreement on stored corrections*, not field precision. With no corrections it says `unknown` rather than inventing a number.
 
-See `AUDIT_AND_ROADMAP.md` for the full pre-upgrade forensic audit and the research behind this design.
+See `SECURITY.md` for the security model and disclosure policy, `docs/ARCHITECTURE.md`
+for the scoring contract, `ROADMAP_v2.md` for what comes next (with the metric each
+item must move), and `AUDIT_AND_ROADMAP.md` for the original pre-upgrade audit.
 
 ---
 

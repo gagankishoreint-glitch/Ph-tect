@@ -750,3 +750,141 @@ document.addEventListener('DOMContentLoaded', () => {
   const webhookInput = document.getElementById('webhookUrl');
   if (saved && webhookInput) webhookInput.value = saved;
 });
+
+// ── SOC TAB: cases, quality, detection content ────────────────
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => (
+    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function riskBadge(level) {
+  const l = (level || 'UNKNOWN').toUpperCase();
+  const cls = l.includes('CRITICAL') ? 'critical' : l.includes('HIGH') ? 'high'
+            : l.includes('MEDIUM') ? 'medium' : l.includes('LOW') ? 'low' : 'safe';
+  return `<span class="risk-badge ${cls}">${esc(l)}</span>`;
+}
+
+async function loadSoc() {
+  loadCases();
+  loadQuality();
+}
+
+async function loadCases() {
+  const box = document.getElementById('caseList');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/cases?limit=25');
+    const data = await res.json();
+    if (!data.cases || !data.cases.length) {
+      box.innerHTML = '<div class="empty">No cases yet — scan something risky</div>';
+      return;
+    }
+    box.innerHTML = data.cases.map(c => `
+      <div class="history-item">
+        <div class="history-item-head">
+          <strong>${esc(c.source)}</strong> ${riskBadge(c.verdict?.level)}
+          <span class="history-item-score">${esc(c.verdict?.score ?? 0)}/100</span>
+        </div>
+        <div class="history-item-target">${esc(c.target)}</div>
+        <div class="history-item-meta">
+          ${esc(c.created_at)} · ${esc(c.ioc_count)} IOC(s)
+          <button class="btn btn-secondary btn-sm" onclick="exportCase('${esc(c.id)}')">⬇️ Bundle</button>
+          <button class="btn btn-primary btn-sm" onclick="blkCase('${esc(c.id)}')">🛡️ Block IOCs</button>
+        </div>
+      </div>`).join('');
+  } catch (e) {
+    box.innerHTML = '<div class="empty">Could not load cases</div>';
+  }
+}
+
+async function loadQuality() {
+  const box = document.getElementById('qualityPanel');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/quality');
+    const q = await res.json();
+    const rate = q.agreement?.rate;
+    const rateText = rate === null || rate === undefined
+      ? 'no labelled corrections yet'
+      : `${(rate * 100).toFixed(1)}% (${q.agreement.labelled} labelled · floor ${(q.agreement.floor * 100).toFixed(0)}%)`;
+    const evidence = Object.entries(q.evidence_frequency || {})
+      .map(([code, n]) => `<div>${esc(code)} <strong>${esc(n)}</strong></div>`).join('') ||
+      '<div class="empty">No evidence recorded yet</div>';
+    box.innerHTML = `
+      <div class="result-grid">
+        <div><span class="result-label">Model/analyst agreement</span><div>${esc(rateText)}</div></div>
+        <div><span class="result-label">Retrain verdict</span><div>${esc(q.agreement?.verdict || 'unknown')}</div></div>
+        <div><span class="result-label">Corrections stored</span><div>${esc(q.corrections?.total ?? 0)}</div></div>
+        <div><span class="result-label">Scans in history</span><div>${esc(q.history?.scans ?? 0)}</div></div>
+      </div>
+      <h3>Evidence frequency</h3>
+      <div class="learn-section">${evidence}</div>`;
+  } catch (e) {
+    box.innerHTML = '<div class="empty">Could not load metrics</div>';
+  }
+}
+
+async function exportCase(id) {
+  try {
+    const res = await fetch(`/api/cases/${encodeURIComponent(id)}?format=bundle`);
+    const data = await res.json();
+    if (!data.success) return alert('Case not available');
+    const blob = new Blob([JSON.stringify(data.bundle, null, 2)], {type:'application/json'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `phtect_case_${id}.json`; a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { alert('Export failed'); }
+}
+
+async function blkCase(id) {
+  try {
+    const res = await fetch(`/api/cases/${encodeURIComponent(id)}`);
+    const data = await res.json();
+    if (!data.success) return alert('Case not available');
+    const iocs = data.case.iocs || [];
+    if (!iocs.length) return alert('This case has no IOCs to block');
+    const dl = await fetch('/export/dns-sinkhole', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({targets: iocs})
+    });
+    if (!dl.ok) return alert('Export failed');
+    const blob = await dl.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `phtect_case_${id}_sinkhole.txt`; a.click();
+    URL.revokeObjectURL(a.href);
+    await fetch(`/api/cases/${encodeURIComponent(id)}/action`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({action: 'DNS sinkhole export generated from case IOCs'})
+    });
+    loadCases();
+  } catch (e) { alert('Block failed'); }
+}
+
+async function downloadDetection(kind, filename) {
+  const status = document.getElementById('detectionStatus');
+  try {
+    const res = await fetch('/export/' + kind, { method: 'GET' });
+    if (!res.ok) {
+      if (status) status.textContent = 'Export failed — scan a URL first so there are indicators.';
+      return;
+    }
+    const n = res.headers.get('X-Ph-Tect-Indicators');
+    const rejected = res.headers.get('X-Ph-Tect-Rejected');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+    URL.revokeObjectURL(a.href);
+    if (status) {
+      status.textContent = `${filename} — ${n ?? '?'} indicator(s)` +
+        (rejected && rejected !== '0' ? `, ${rejected} rejected as invalid` : '');
+    }
+  } catch (e) {
+    if (status) status.textContent = 'Export failed.';
+  }
+}
+
+// Load the SOC tab lazily the first time it is opened.
+document.querySelectorAll('.tab').forEach(tab => {
+  if (tab.dataset.tab !== 'soc') return;
+  tab.addEventListener('click', () => { loadSoc(); });
+});

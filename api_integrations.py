@@ -16,6 +16,23 @@ from urllib.parse import urlparse
 import socket
 
 
+def _third_party_url(url):
+    """Minimise what leaves the box before a URL goes to a third-party API.
+
+    A scanned phishing link frequently carries the victim's address, a token or
+    a password-reset nonce in its query string. VirusTotal/Safe Browsing are
+    third parties: by default only ``scheme://host/path`` is sent. Set
+    PH_SHARE_FULL_URLS=1 if you knowingly want the full URL submitted.
+    """
+    if os.environ.get('PH_SHARE_FULL_URLS', '').lower() in {'1', 'true', 'yes'}:
+        return url
+    try:
+        from security_utils import redact_url_for_third_party
+        return redact_url_for_third_party(url) or url
+    except Exception:
+        return url
+
+
 class VirusTotalAPI:
     """
     VirusTotal API Integration
@@ -32,6 +49,7 @@ class VirusTotalAPI:
         Submit URL for scanning and get results
         Returns: dict with scan results
         """
+        url = _third_party_url(url)
         if not self.enabled:
             return {'success': False, 'error': 'VirusTotal API key not configured'}
         
@@ -68,6 +86,7 @@ class VirusTotalAPI:
     
     def _submit_url_for_scan(self, url):
         """Submit URL for new scan"""
+        url = _third_party_url(url)
         try:
             headers = {
                 'x-apikey': self.api_key,
@@ -146,6 +165,7 @@ class GoogleSafeBrowsingAPI:
         Check URL against Google Safe Browsing database
         Returns: dict with threat info
         """
+        url = _third_party_url(url)
         if not self.enabled:
             return {'success': False, 'error': 'Google Safe Browsing API key not configured'}
         

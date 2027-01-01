@@ -70,3 +70,12 @@ feedback_corrections.jsonl
 
 # Downloaded training corpora (see fetch_datasets.py)
 data/raw/
+
+# Ph-tect runtime artifacts (v4)
+cases/
+.coverage
+coverage.xml
+htmlcov/
+.ruff_cache/
+.shared_reports/
+*.tmp

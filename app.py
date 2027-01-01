@@ -1,21 +1,40 @@
 """
-Phishing Intelligence Platform v5.0
-Complete Email and URL Analysis Suite
+Phishing Intelligence Platform v4.0 — blue-team edition
+
+Detection → evidence → containment → detection content, for defenders.
+This project contains no offensive capability by design: it reads attacker
+infrastructure, never interacts with it (see SECURITY.md).
 """
 
-from flask import Flask, render_template, request, jsonify, send_file, Response, g, send_from_directory
+from flask import (Flask, render_template, request, jsonify, send_file, Response, g,
+                   send_from_directory, make_response)
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-import datetime, hashlib, os, re, requests, socket, ssl, json, base64, uuid
+import datetime, hashlib, logging, os, re, requests, socket, ssl, json, base64, uuid
 from urllib.parse import urlparse
+from werkzeug.exceptions import HTTPException
+from werkzeug.middleware.proxy_fix import ProxyFix
 from url_analyzer import analyze_url_comprehensive
 from attachment_analyzer import get_attachment_analyzer
 from webhook_alerts import get_webhook_alerter
 from header_analyzer import EmailHeaderAnalyzer
 from history_feeds import ScanHistory, ThreatFeed, LearningCenter
-from security_utils import validate_public_url
+from security_utils import (validate_public_url, safe_fetch_head,
+                            redact_url_for_third_party)
+import scoring
+from cases import get_case_store
+import quality as quality_metrics
 from identity import analyze_identity
 from bec_analyzer import analyze_bec, FREE_PROVIDERS
+
+logger = logging.getLogger("phtect")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(os.environ.get("PH_LOG_LEVEL", "INFO").upper())
+
 
 # API Integrations
 try:
@@ -60,12 +79,38 @@ app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = int(os.environ.get('PH_MAX_CONTENT_MB', '16')) * 1024 * 1024
 app.config['JSON_SORT_KEYS'] = False
 
+# Behind Render/Heroku/nginx every request otherwise carries the *router's* IP,
+# which collapses all users into one rate-limit bucket. Opt in explicitly so a
+# direct-exposure deployment cannot be spoofed with a forged X-Forwarded-For.
+if os.environ.get('PH_TRUST_PROXY', '').lower() in {'1', 'true', 'yes'}:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0)
+
 limiter = Limiter(
     get_remote_address,
     app=app,
     default_limits=["200 per day", "50 per hour"],
     storage_uri=os.environ.get('PH_LIMITER_STORAGE', 'memory://')
 )
+
+
+def _internal_error(exc, status=500):
+    """
+    Log the real exception, return an opaque one.
+
+    Returning ``str(e)`` to the client (as 31 handlers used to) leaks absolute
+    paths, library internals and sometimes request content. The correlation id
+    is what an analyst should quote in a bug report.
+
+    Werkzeug HTTP errors raised *inside* a view (e.g. 413 from an oversized
+    body, 405) are re-emitted as their real status in JSON rather than being
+    flattened into a 500.
+    """
+    if isinstance(exc, HTTPException):
+        return jsonify({'success': False, 'error': exc.description}), exc.code or status
+    ref = uuid.uuid4().hex[:12]
+    logger.exception("request failed (ref=%s): %s", ref, exc)
+    return jsonify({'success': False, 'error': 'Internal error', 'ref': ref}), status
+
 
 
 def json_body():
@@ -127,22 +172,30 @@ if REPORTS_ENABLED: report_generator = PhishingReportGenerator()
 # EMAIL ANALYSIS
 # ============================================
 def check_live_url_safety(body):
+    """Cheap pre-pass over links inside an email body.
+
+    Every fetch goes through security_utils (validated, no redirects followed,
+    no TLS bypass) — this used to call ``requests.head`` directly, which was
+    both an SSRF TOCTOU and a second, divergent networking stack.
+    """
     danger_score, reasons, urls = 0, [], []
     found = re.findall(r'http[s]?://[^\s<>"]+', body)
     for url in found[:3]:
         urls.append(url)
-        domain = urlparse(url).netloc.lower()
-        for p in ['phishing','scam','verify-','account-','login-','secure-']:
-            if p in url.lower(): danger_score += 15; reasons.append(f"Suspicious pattern: {p}")
-        ok, reason, _h, _ips = validate_public_url(url)
-        if not ok:
-            reasons.append(f"Embedded link not fetched ({reason})")
+        domain = (urlparse(url).hostname or '').lower()
+        for p in ['phishing', 'scam', 'verify-', 'account-', 'login-', 'secure-']:
+            if p in url.lower():
+                danger_score += 15
+                reasons.append(f"Suspicious pattern in URL: {p}")
+        fetched = safe_fetch_head(url, timeout=5)
+        if not fetched['success']:
+            reasons.append(f"Embedded link not fetched ({fetched['error']})")
             continue
-        try:
-            r = requests.head(url, timeout=5, allow_redirects=False)
-            if r.status_code in [301,302,307,308] and urlparse(r.headers.get('Location','')).netloc != domain:
-                danger_score += 25; reasons.append("Redirects to different domain")
-        except: pass
+        if fetched['status_code'] in (301, 302, 303, 307, 308):
+            target = urlparse(fetched['location']).hostname or ''
+            if target and target.lower() != domain:
+                danger_score += 25
+                reasons.append(f"Redirects to a different domain ({target})")
     return danger_score, reasons, urls
 
 from ml_model import PhishingMLModel
@@ -165,24 +218,18 @@ def analyze_email(subject, sender, body):
                 if free in sender.lower(): score += 35; reasons.append(f"Claims {company} but uses {free}")
     url_score, url_reasons, urls = check_live_url_safety(body)
     score += url_score; reasons.extend(url_reasons)
-    
-    # Evaluate embedded URLs using dedicated URL ML model
-    for u in urls:
-        u_prob, u_conf, u_factors, _ = url_ml_model.predict(u)
-        if u_prob >= 60:
-            score += int(u_prob * 0.3)
-            reasons.append(f"AI URL Classifier flagged link ({u_prob}% risk): {u[:45]}...")
-            reasons.extend(u_factors[:2])
 
-    # Brand-identity check on embedded links (homoglyphs/@ tricks ML misses)
+    # Embedded links go through the one shared fusion engine, so a link that
+    # scores CRITICAL in the extension scores CRITICAL inside an email too.
+    link_verdicts = []
     for u in urls:
-        ident = analyze_identity(u)
-        if ident['score'] >= 60:
-            score = max(score, ident['score'])
-            reasons.append(f"Brand impersonation in link: {ident['signals'][0]}")
-        elif ident['score'] >= 40:
-            score += 15
-            reasons.extend(ident['signals'][:1])
+        u_prob, _u_conf, u_factors, _ = url_ml_model.predict(u)
+        verdict = scoring.fuse_url(u, ml_prob=u_prob, ml_factors=u_factors)
+        link_verdicts.append(verdict)
+        if verdict['score'] >= 40:
+            score = max(score, round(verdict['score'] * 0.85))
+            reasons.append(f"Embedded link risk {verdict['score']}/100: {u[:60]}")
+            reasons.extend(verdict['reasons'][:2])
 
     ml_prob, ml_conf = ml_model.predict(subject, body)
     if ml_prob > 60: score += int(ml_prob * 0.3)
@@ -242,8 +289,12 @@ def analyze_email_route():
                   'bec_score': bec['score'], 'bec_level': bec['level'], 'bec_signals': bec['signal_texts'],
                   'extracted_urls': urls, 'sender': sender, 'subject': subject, 'timestamp': datetime.datetime.now().isoformat()}
         scan_history.add_scan('email', f"{sender[:30]} - {subject[:30]}", result, owner=g.owner)
+        case_id = record_case('email', f"{sender[:80]} | {subject[:80]}", result,
+                              iocs=urls)
+        if case_id:
+            result['case_id'] = case_id
         return jsonify(result)
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @limiter.limit("20 per hour")
 @app.route('/analyze-url', methods=['POST'])
@@ -265,23 +316,19 @@ def analyze_url_route():
         results = analyze_url_comprehensive(url, GOOGLE_SAFE_BROWSING_KEY)
         score = results['overall_risk_score']
 
-        # Fuse the URL ML model + deterministic brand-identity engine
+        # Fuse ML + deterministic identity through the shared scoring engine
         ml_prob, ml_conf, ml_factors, ml_features = url_ml_model.predict(url)
-        identity = analyze_identity(url)
-        if ml_prob >= 60:
-            score = max(score, round(ml_prob * 0.9))
-            results['all_risk_factors'].append(f"URL ML classifier: {ml_prob}% phishing probability")
-            results['all_risk_factors'].extend(ml_factors[:3])
-        elif ml_prob >= 40:
-            score = max(score, round(ml_prob * 0.7))
-        if identity['score'] >= 60:
-            score = max(score, identity['score'])
-            results['all_risk_factors'].extend(identity['signals'])
-        elif identity['score'] >= 40:
-            score = max(score, round(identity['score'] * 0.8))
-            results['all_risk_factors'].extend(identity['signals'][:2])
-        score = min(score, 100)
-        results['all_risk_factors'] = list(dict.fromkeys(results['all_risk_factors']))
+        signals = {}
+        if results.get('threat_check', {}).get('is_malicious'):
+            signals['THREAT_FEED_HIT'] = 'Listed in an external threat database'
+        fused = scoring.fuse_url(url, ml_prob=ml_prob, ml_factors=ml_factors,
+                                 signals=signals)
+        identity = fused['identity']
+        score = min(max(score, fused['score']), 100)
+        results['all_risk_factors'] = list(dict.fromkeys(
+            results['all_risk_factors'] + fused['reasons']))
+        results['evidence'] = fused['evidence']
+        results['explain'] = scoring.explain(fused)
         
         # Enhanced analysis with APIs if available
         api_results = None
@@ -332,9 +379,14 @@ def analyze_url_route():
                 'details': api_results.get('details', {})
             }
         
+        response['evidence'] = results.get('evidence', [])
+        response['explain'] = results.get('explain', '')
         scan_history.add_scan('url', url[:100], response, owner=g.owner)
+        case_id = record_case('url', url, response, iocs=[url])
+        if case_id:
+            response['case_id'] = case_id
         return jsonify(response)
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/quick-url-check', methods=['POST'])
 @limiter.limit("60 per hour")
@@ -350,42 +402,41 @@ def quick_check():
             url = 'https://' + url
         parsed = urlparse(url)
         domain = (parsed.hostname or '').lower()
-        score, findings = 0, []
 
-        identity = analyze_identity(url)
-        if identity['score']:
-            score = max(score, identity['score'])
-            findings.extend(identity['signals'])
         ml_prob, _ml_conf, ml_factors, _f = url_ml_model.predict(url)
-        if ml_prob >= 40:
-            score = max(score, round(ml_prob * 0.85) if ml_prob >= 60 else round(ml_prob * 0.6))
-            findings.extend(ml_factors[:2])
+        signals = {}
+        probe_notes = []
 
         ok, reason, _h, _ips = validate_public_url(url)
         if not ok:
-            # Never probe internal targets; a non-public destination is itself a red flag for end users
+            # Never probe internal targets; a non-public destination is itself a red flag
             if 'non-public' in reason or 'Non-standard port' in reason:
-                score = max(score, 65)
-                findings.append('Destination is a non-public/internal address or unusual port')
+                signals['NON_PUBLIC_TARGET'] = True
             else:
-                findings.append(f'Live probe skipped: {reason}')
+                probe_notes.append(f'Live probe skipped: {reason}')
         else:
             try:
                 ctx = ssl.create_default_context()
                 with socket.create_connection((domain, 443), timeout=5) as s:
-                    with ctx.wrap_socket(s, server_hostname=domain): pass
+                    with ctx.wrap_socket(s, server_hostname=domain):
+                        pass
             except Exception:
-                score = max(score, score + 20) if score else 20
-                findings.append("No valid SSL")
+                signals['NO_TLS'] = 'No valid TLS certificate on port 443'
 
-        score = min(score, 100)
+        fused = scoring.fuse_url(url, ml_prob=ml_prob, ml_factors=ml_factors,
+                                 signals=signals)
+        score = fused['score']
+        findings = fused['reasons'] + probe_notes
         verdict = "SUSPICIOUS" if score >= 50 else "CAUTION" if score >= 25 else "LIKELY SAFE"
         color = "#dc2626" if score >= 50 else "#d97706" if score >= 25 else "#10b981"
         return jsonify({'success': True, 'url': url, 'verdict': verdict, 'risk_score': score,
                         'color': color, 'findings': list(dict.fromkeys(findings)),
-                        'ml_probability': ml_prob, 'identity_score': identity['score'],
+                        'level': fused['level'], 'action': fused['action'],
+                        'evidence': fused['evidence'],
+                        'ml_probability': ml_prob,
+                        'identity_score': fused['identity_score'],
                         'note': 'Use full analysis for details'})
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/bulk-url-check', methods=['POST'])
 @limiter.limit("6 per hour")
@@ -404,19 +455,21 @@ def bulk_check():
             if not url.startswith('http'): url = 'https://' + url
             try:
                 r = analyze_url_comprehensive(url, GOOGLE_SAFE_BROWSING_KEY)
-                ml_prob, _c, _f, _feat = url_ml_model.predict(url)
-                ident = analyze_identity(url)
-                fused = r['overall_risk_score']
-                if ml_prob >= 60: fused = max(fused, round(ml_prob * 0.9))
-                if ident['score'] >= 60: fused = max(fused, ident['score'])
-                level = ('CRITICAL' if fused >= 80 else 'HIGH RISK' if fused >= 60 else
-                         'MEDIUM' if fused >= 40 else 'LOW' if fused >= 20 else 'SAFE')
-                results.append({'url': url, 'risk_score': min(fused, 100), 'risk_level': level,
-                                'ml_probability': ml_prob, 'identity_score': ident['score'], 'success': True})
+                ml_prob, _c, ml_factors, _feat = url_ml_model.predict(url)
+                fused = scoring.fuse_url(url, ml_prob=ml_prob, ml_factors=ml_factors)
+                # Infrastructure heuristics are additive here (bulk is a triage
+                # sweep), but capped so the message cannot outrun the ML lane.
+                score = min(max(fused['score'], r['overall_risk_score']), 100)
+                results.append({'url': url, 'risk_score': score,
+                                'risk_level': scoring.level_for(score),
+                                'ml_probability': ml_prob,
+                                'identity_score': fused['identity_score'],
+                                'evidence': fused['evidence'], 'success': True})
             except Exception:
+                logger.warning('bulk check failed for %s', url, exc_info=True)
                 results.append({'url': url, 'success': False, 'error': 'Failed'})
         return jsonify({'success': True, 'results': results})
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/expand-url', methods=['POST'])
 @limiter.limit("30 per hour")
@@ -458,7 +511,7 @@ def expand_url():
                 break
         return jsonify({'success': True, 'original_url': url, 'final_url': current,
                         'redirect_count': max(0, len(chain) - 1), 'chain': chain, 'error': error})
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/scan-qr', methods=['POST'])
 @limiter.limit("30 per hour")
@@ -484,7 +537,7 @@ def scan_qr():
                     item['url_assessment']['combined_score'] = max(
                         ml_prob, item['url_assessment']['identity']['score'])
         return jsonify(result)
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/analyze-headers', methods=['POST'])
 def analyze_headers():
@@ -496,7 +549,7 @@ def analyze_headers():
         if not headers:
             return jsonify({'success': False, 'error': 'Provide email headers'}), 400
         return jsonify(header_analyzer.analyze_headers(headers))
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/generate-report', methods=['POST'])
 @limiter.limit("30 per hour")
@@ -511,7 +564,7 @@ def generate_report():
             return jsonify({'success': False, 'error': 'Provide report data'}), 400
         pdf = report_generator.generate_email_report(data) if d.get('type') == 'email' else report_generator.generate_url_report(data)
         return send_file(pdf, mimetype='application/pdf', as_attachment=True, download_name=f"report_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf")
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/history')
 def get_history():
@@ -520,7 +573,7 @@ def get_history():
         return jsonify({'success': True,
                         'scans': scan_history.get_recent_scans(limit=limit, scan_type=request.args.get('type'), owner=g.owner),
                         'stats': scan_history.get_stats(owner=g.owner)})
-    except Exception as e: return jsonify({'success': False, 'error': str(e)}), 500
+    except Exception as e: return _internal_error(e)
 
 @app.route('/history/search')
 def search_history():
@@ -588,7 +641,7 @@ def check_virustotal():
         result = threat_intel.virustotal.scan_url(url)
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/api/google-safe-browsing', methods=['POST'])
 def check_google_safe_browsing():
@@ -604,7 +657,7 @@ def check_google_safe_browsing():
         result = threat_intel.google.check_url(url)
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/api/abuseipdb', methods=['POST'])
 def check_abuseipdb():
@@ -626,7 +679,7 @@ def check_abuseipdb():
         
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @limiter.limit("10 per hour")
 @app.route('/api/full-threat-check', methods=['POST'])
@@ -647,7 +700,7 @@ def full_threat_check():
         result['success'] = True
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/api/status')
 def api_status():
@@ -684,7 +737,7 @@ def capture_screenshot():
         
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/screenshot/thumbnail')
 def get_thumbnail():
@@ -698,7 +751,7 @@ def get_thumbnail():
         thumbnail_url = screenshot_capture.get_thumbnail_url(url)
         return jsonify({'success': True, 'thumbnail_url': thumbnail_url})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 # ============================================
 # SHARE & REPORT ROUTES
@@ -731,7 +784,7 @@ def create_share():
         
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/share/<report_id>')
 def get_shared_report(report_id):
@@ -741,7 +794,7 @@ def get_shared_report(report_id):
         result = share_report.get_report(report_id)
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.route('/report-phishing', methods=['POST'])
 def report_phishing():
@@ -764,7 +817,7 @@ def report_phishing():
         
         return jsonify({'success': True, 'report_urls': report_urls})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 @app.errorhandler(404)
 def not_found(e):
@@ -776,6 +829,18 @@ def not_found(e):
 def rate_limited(e):
     return jsonify({'success': False, 'error': 'Too many requests. Please slow down and try again shortly.'}), 429
 
+
+@app.errorhandler(413)
+def payload_too_large(e):
+    limit_mb = os.environ.get('PH_MAX_CONTENT_MB', '16')
+    return jsonify({'success': False,
+                    'error': f'Payload too large (limit {limit_mb} MB)'}), 413
+
+
+@app.errorhandler(405)
+def method_not_allowed(e):
+    return jsonify({'success': False, 'error': 'Method not allowed'}), 405
+
 @app.errorhandler(500)
 def server_error(e):
     if request.path.startswith('/api') or request.is_json:
@@ -783,22 +848,8 @@ def server_error(e):
     return render_template('landing.html'), 500
 
 # ============================================================
-# ADD THESE IMPORTS at the top of app.py with other imports
+# ATTACHMENT ANALYSIS
 # ============================================================
-
-# from attachment_analyzer import get_attachment_analyzer
-# from webhook_alerts import get_webhook_alerter
-
-# ADD THESE after scan_history and threat_feed initialization:
-# attachment_analyzer_instance = get_attachment_analyzer()
-# webhook_alerter = get_webhook_alerter()
-
-
-# ============================================================
-# ADD THESE ROUTES to app.py
-# ============================================================
-
-# ── ATTACHMENT ANALYSIS ──────────────────────────────────────
 
 @app.route('/analyze-attachment', methods=['POST'])
 @limiter.limit("20 per hour")
@@ -844,10 +895,18 @@ def analyze_attachment():
                 'reasons': result.get('risk_factors', []),
                 'summary': result.get('summary', '')
             }, owner=g.owner)
+            case_id = record_case('attachment', filename, {
+                'score': result.get('risk_score', 0),
+                'level': result.get('risk_level', 'unknown'),
+                'summary': result.get('summary', ''),
+                'reasons': result.get('risk_factors', []),
+            }, iocs=result.get('extracted_urls') or result.get('qr_codes') or [])
+            if case_id:
+                result['case_id'] = case_id
 
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 # ── WEBHOOK ALERTS ───────────────────────────────────────────
@@ -873,7 +932,7 @@ def test_webhook():
         result = webhook_alerter.test_webhook(webhook_url)
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/webhook/alert', methods=['POST'])
@@ -906,7 +965,7 @@ def send_webhook_alert():
         )
         return jsonify(result)
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 # ============================================
@@ -965,7 +1024,7 @@ def api_ml_url_predict():
             'combined_score': max(prob, identity['score']),
         })
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 
@@ -977,29 +1036,23 @@ def api_ml_url_predict():
 # ============================================
 
 def _ext_level(score):
-    return ('CRITICAL' if score >= 80 else 'HIGH RISK' if score >= 60 else
-            'MEDIUM' if score >= 40 else 'LOW' if score >= 20 else 'SAFE')
+    """Kept for API compatibility — the bands now live in scoring.py only."""
+    return scoring.level_for(score)
 
 
 def _ext_link_verdict(url):
-    """Fast ML + identity verdict for one URL (no network probing)."""
+    """Fast ML + identity verdict for one URL (no network probing).
+
+    Delegates to :func:`scoring.fuse_url` so the extension, the dashboard and
+    the email lane can never disagree about the same link.
+    """
     url = str(url or '').strip()[:2000]
     if not url.startswith(('http://', 'https://')):
         url = 'https://' + url
-    identity = analyze_identity(url)
     ml_prob, _conf, ml_factors, _f = url_ml_model.predict(url)
-    score, reasons = 0, []
-    if identity['score']:
-        score = max(score, identity['score'])
-        reasons.extend(identity['signals'][:2])
-    if ml_prob >= 60:
-        score = max(score, round(ml_prob * 0.9))
-        reasons.extend(ml_factors[:2])
-    elif ml_prob >= 40:
-        score = max(score, round(ml_prob * 0.6))
-    return {'url': url, 'score': min(score, 100), 'level': _ext_level(min(score, 100)),
-            'ml_probability': ml_prob, 'identity_score': identity['score'],
-            'reasons': list(dict.fromkeys(reasons))[:4]}
+    verdict = scoring.fuse_url(url, ml_prob=ml_prob, ml_factors=ml_factors)
+    verdict['reasons'] = verdict['reasons'][:4]
+    return verdict
 
 
 @app.route('/api/extension/link-check', methods=['POST'])
@@ -1020,7 +1073,7 @@ def ext_link_check():
                 results.append(_ext_link_verdict(u))
         return jsonify({'success': True, 'results': results})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/api/extension/email-check', methods=['POST'])
@@ -1097,7 +1150,7 @@ def ext_email_check():
                         'link_verdicts': link_verdicts, 'recommendation': recommendation,
                         'stored': False})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/api/extension/page-check', methods=['POST'])
@@ -1153,89 +1206,252 @@ def ext_page_check():
                         'identity_score': base['identity_score'],
                         'reasons': list(dict.fromkeys(reasons))[:8], 'stored': False})
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
+
+
+# ============================================
+# DETECTION-CONTENT EXPORTS (Sigma / YARA)
+# Every export validates its indicators first and reports what it dropped, so
+# a caller can never smuggle a quote/newline into a rule a sensor will load.
+# ============================================
+def _export_with_report(generator, filename, mimetype="text/plain"):
+    items = _export_items()
+    _domains, _ips, rejected = prevention_exporter.sanitize_indicators(items)
+    body = generator(items)
+    response = _download(body, filename, mimetype)
+    response.headers["X-Ph-Tect-Indicators"] = str(len(_domains) + len(_ips))
+    response.headers["X-Ph-Tect-Rejected"] = str(len(rejected))
+    if rejected:
+        logger.warning("export %s rejected %d invalid indicator(s): %s",
+                       filename, len(rejected), rejected[:5])
+    return response
+
+
+@app.route('/export/sigma-rules', methods=['GET', 'POST'])
+def export_sigma_rules():
+    """Sigma detection rules (DNS / proxy / firewall logsources)."""
+    try:
+        return _export_with_report(prevention_exporter.generate_sigma_rules,
+                                   "phtect_sigma.yml", "text/yaml")
+    except Exception as e:
+        return _internal_error(e)
+
+
+@app.route('/export/yara-rules', methods=['GET', 'POST'])
+def export_yara_rules():
+    """YARA rules for attachments, documents and decoded QR payloads."""
+    try:
+        return _export_with_report(prevention_exporter.generate_yara_rules,
+                                   "phtect_indicators.yar")
+    except Exception as e:
+        return _internal_error(e)
+
+
+# ============================================
+# CASE FILES (incident lifecycle)
+# ============================================
+case_store = get_case_store()
+
+
+def record_case(source, target, verdict, iocs=None, artifacts=None, notes=""):
+    """Create a case for a high-risk finding and return its id (or None)."""
+    if os.environ.get('PH_AUTO_CASE', '1').lower() in {'0', 'false', 'no'}:
+        return None
+    try:
+        score = int(verdict.get('score') or verdict.get('danger_score') or 0)
+        if score < int(os.environ.get('PH_CASE_THRESHOLD', '40')):
+            return None
+        case = case_store.create(source, target, verdict, iocs=iocs,
+                                 artifacts=artifacts, notes=notes)
+        return case.get('id')
+    except Exception:
+        logger.warning("could not persist case for %s", target, exc_info=True)
+        return None
+
+
+@app.route('/api/cases', methods=['GET', 'POST'])
+def api_cases():
+    """List cases (GET) or open one from a finished analysis (POST)."""
+    try:
+        if request.method == 'GET':
+            limit = request.args.get('limit', 50, type=int) or 50
+            return jsonify({'success': True, 'cases': case_store.list(limit=limit)})
+        d = json_body()
+        if d is None:
+            return invalid_json()
+        source = str(d.get('source', 'manual') or 'manual')[:32]
+        target = str(d.get('target', '') or '').strip()[:500]
+        if not target:
+            return jsonify({'success': False, 'error': 'Provide a target'}), 400
+        verdict = d.get('verdict') if isinstance(d.get('verdict'), dict) else {}
+        iocs = d.get('iocs') if isinstance(d.get('iocs'), list) else []
+        case = case_store.create(source, target, verdict, iocs=iocs,
+                                 artifacts=d.get('artifacts') or [],
+                                 notes=str(d.get('notes', '') or '')[:4000])
+        return jsonify({'success': True, 'case': case})
+    except Exception as e:
+        return _internal_error(e)
+
+
+@app.route('/api/cases/<case_id>', methods=['GET'])
+def api_case(case_id):
+    case = case_store.get(case_id)
+    if not case:
+        return jsonify({'success': False, 'error': 'Case not found'}), 404
+    if request.args.get('format') == 'bundle':
+        return jsonify({'success': True, 'bundle': case_store.export(case_id)})
+    return jsonify({'success': True, 'case': case})
+
+
+@app.route('/api/cases/<case_id>/action', methods=['POST'])
+def api_case_action(case_id):
+    d = json_body()
+    if d is None:
+        return invalid_json()
+    action = str(d.get('action', '') or '').strip()
+    if not action:
+        return jsonify({'success': False, 'error': 'Provide an action'}), 400
+    case = case_store.add_action(case_id, action)
+    if not case:
+        return jsonify({'success': False, 'error': 'Case not found'}), 404
+    return jsonify({'success': True, 'case': case})
+
+
+# ============================================
+# QUALITY / SELF-DESCRIPTION
+# ============================================
+@app.route('/api/quality')
+def api_quality():
+    """Feedback-loop metrics: model/analyst agreement, verdict mix, evidence use."""
+    try:
+        scans = scan_history.get_recent_scans(limit=500)
+        report = quality_metrics.summarise(email_model=ml_model, history=scans)
+        report['success'] = True
+        return jsonify(report)
+    except Exception as e:
+        return _internal_error(e)
+
+
+@app.route('/api/capabilities')
+def api_capabilities():
+    """Machine-readable manifest so a SOC can integrate without reading code."""
+    return jsonify({
+        'success': True,
+        'name': 'Ph-tect',
+        'version': '4.0.0',
+        'positioning': 'blue-team phishing triage: detection -> evidence -> containment -> detection content',
+        'offensive_capability': False,
+        'surfaces': {
+            'email': '/analyze', 'url': '/analyze-url', 'quick': '/quick-url-check',
+            'bulk': '/bulk-url-check', 'headers': '/analyze-headers',
+            'attachment': '/analyze-attachment', 'qr': '/scan-qr',
+            'extension': ['/api/extension/email-check', '/api/extension/page-check',
+                          '/api/extension/link-check'],
+        },
+        'containment_exports': {
+            'dns_sinkhole': '/export/dns-sinkhole', 'hosts': '/export/hosts-blocklist',
+            'suricata': '/export/snort-rules', 'iptables': '/export/firewall-rules',
+            'browser_dnr': '/export/browser-blocklist', 'stix': '/export/stix',
+            'sigma': '/export/sigma-rules', 'yara': '/export/yara-rules',
+        },
+        'workflow': {'cases': '/api/cases', 'quality': '/api/quality'},
+        'evidence_codes': sorted(scoring.EVIDENCE.keys()),
+        'level_bands': {label: floor for floor, label in reversed(scoring.LEVEL_BANDS)},
+        'limits': {'max_attachment_mb': 10, 'extension_links_per_request': 50,
+                   'bulk_urls_per_request': 10},
+    })
 
 
 # ============================================
 # DEMO PAGES (safe simulations for testing the extension & dashboard)
 # ============================================
+DEMO_MODE = os.environ.get('PH_DEMO_MODE', '1').lower() not in {'0', 'false', 'no'}
+
+
+def _demo_page(template):
+    """Render a simulation page that must never be indexed or cached as real."""
+    response = make_response(render_template(template))
+    response.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route('/demo/inbox')
 def demo_inbox():
-    return render_template('demo_inbox.html')
+    if not DEMO_MODE:
+        return jsonify({'success': False, 'error': 'Demo pages are disabled (PH_DEMO_MODE=0)'}), 404
+    return _demo_page('demo_inbox.html')
 
 
 @app.route('/demo/fake-login')
 def demo_fake_login():
-    return render_template('demo_login.html')
+    """Clearly-labelled training simulation of a cloned login page.
+
+    Serves a *non-functional* page: the form never submits, no field value is
+    read or sent, and a permanent banner says so. It exists only so the
+    extension's credential-harvesting detector can be demonstrated. Disable
+    with PH_DEMO_MODE=0 on any host you care about.
+    """
+    if not DEMO_MODE:
+        return jsonify({'success': False, 'error': 'Demo pages are disabled (PH_DEMO_MODE=0)'}), 404
+    return _demo_page('demo_login.html')
 
 @app.route('/export/dns-sinkhole', methods=['GET', 'POST'])
 def export_dns_sinkhole():
-    """Download DNS Sinkhole blocklist (Pi-hole / Unbound format)"""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_dns_sinkhole(items),
-                         "phtect_dns_sinkhole.txt")
+        return _export_with_report(prevention_exporter.generate_dns_sinkhole,
+                                   "phtect_dns_sinkhole.txt", "text/plain")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/export/hosts-blocklist', methods=['GET', 'POST'])
 def export_hosts_blocklist():
-    """Download OS Hosts loopback blocklist (/etc/hosts format)"""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_hosts_blocklist(items),
-                         "hosts_blocklist.txt")
+        return _export_with_report(prevention_exporter.generate_hosts_blocklist,
+                                   "hosts_blocklist.txt", "text/plain")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/export/snort-rules', methods=['GET', 'POST'])
 def export_snort_rules():
-    """Download Network IDS rules (Snort/Suricata format)"""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_snort_suricata_rules(items),
-                         "phtect_suricata.rules")
+        return _export_with_report(prevention_exporter.generate_snort_suricata_rules,
+                                   "phtect_suricata.rules", "text/plain")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/export/firewall-rules', methods=['GET', 'POST'])
 def export_firewall_rules():
-    """Download Linux packet filter drop script (iptables format)"""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_firewall_rules(items),
-                         "block_threats_iptables.sh", "text/x-sh")
+        return _export_with_report(prevention_exporter.generate_firewall_rules,
+                                   "block_threats_iptables.sh", "text/x-sh")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/export/browser-blocklist', methods=['GET', 'POST'])
 def export_browser_blocklist():
-    """Chrome declarativeNetRequest rules for the Ph-tect extension (click-time blocking)."""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_browser_blocklist(items),
-                         "phtect_browser_blocklist.json", "application/json")
+        return _export_with_report(prevention_exporter.generate_browser_blocklist,
+                                   "phtect_browser_blocklist.json", "application/json")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 
 @app.route('/export/stix', methods=['GET', 'POST'])
 def export_stix():
-    """STIX 2.1 bundle for sharing indicators with other defenders."""
     try:
-        items = _export_items()
-        return _download(prevention_exporter.generate_stix_bundle(items),
-                         "phtect_stix_bundle.json", "application/json")
+        return _export_with_report(prevention_exporter.generate_stix_bundle,
+                                   "phtect_stix_bundle.json", "application/json")
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return _internal_error(e)
 
 if __name__ == '__main__':
     print("=" * 50)
-    print("🛡️ PHISHING INTELLIGENCE PLATFORM v5.0")
+    print("🛡️ PH-TECT v4.0 — blue-team phishing triage (no offensive capability)")
     print("=" * 50)
     print(f"📄 PDF Reports: {'✅' if REPORTS_ENABLED else '❌'}")
     print(f"📱 QR Scanner: {'✅' if QR_ENABLED else '❌'}")
@@ -1250,4 +1466,8 @@ if __name__ == '__main__':
     else:
         print("   ❌ API module not loaded")
     print("=" * 50)
-    app.run(debug=True, host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
+    # Never default to the interactive debugger: `python app.py` used to expose
+    # it on 0.0.0.0, which is remote code execution, not a convenience flag.
+    debug = os.environ.get('FLASK_DEBUG', '').lower() in {'1', 'true', 'yes'}
+    host = os.environ.get('PH_HOST', '127.0.0.1' if not debug else '0.0.0.0')
+    app.run(debug=debug, host=host, port=int(os.environ.get('PORT', 5000)))

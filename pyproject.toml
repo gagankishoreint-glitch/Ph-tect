@@ -1,0 +1,39 @@
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["."]
+omit = [
+    "tests/*",
+    ".venv/*",
+    "train_model.py",
+    "train_url_model.py",
+    "fetch_datasets.py",
+]
+
+[tool.coverage.report]
+skip_empty = true
+show_missing = true
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [".venv", "build", "dist", "data"]
+
+[tool.ruff.lint]
+# Deliberately narrow: correctness rules that must never be red, not a style
+# war. Expand the set as the codebase is cleaned, never before.
+select = [
+    "E9",    # syntax/runtime errors
+    "F63",   # invalid comparison
+    "F7",    # real syntax mistakes
+    "F82",   # undefined names
+    "B006",  # mutable default argument
+    "B008",  # function call in default argument
+]
+ignore = ["B008"]
