@@ -7,8 +7,8 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import datetime
-import base64
 from urllib.parse import quote
 
 _REPORT_ID_RE = re.compile(r'^[0-9a-f]{16,32}$')
@@ -21,10 +21,15 @@ class ShareReport:
         self.storage_dir = storage_dir
         os.makedirs(storage_dir, exist_ok=True)
     
-    def generate_report_id(self, data):
-        """Generate unique report ID"""
-        content = json.dumps(data, sort_keys=True) + str(datetime.datetime.now().timestamp())
-        return hashlib.sha256(content.encode()).hexdigest()[:16]
+    def generate_report_id(self, data=None):
+        """Unpredictable share id.
+
+        This used to be ``sha256(content + timestamp)[:16]``. A share link is
+        an unauthenticated capability URL, so the id must come from a CSPRNG:
+        content is often attacker-influenced (a scanned URL appears in it) and
+        a timestamp is guessable, which made the id effectively enumerable.
+        """
+        return secrets.token_hex(16)
     
     def save_report(self, report_type, analysis_data):
         """
@@ -42,6 +47,8 @@ class ShareReport:
             'views': 0
         }
         
+        self._prune_expired()
+
         # Save to file
         report_path = os.path.join(self.storage_dir, f'{report_id}.json')
         with open(report_path, 'w') as f:
@@ -53,6 +60,23 @@ class ShareReport:
             'expires_in': '7 days'
         }
     
+    def _prune_expired(self):
+        """Drop expired reports so /tmp cannot grow without bound."""
+        cutoff = datetime.datetime.now() - datetime.timedelta(days=7)
+        try:
+            for name in os.listdir(self.storage_dir):
+                if not name.endswith('.json'):
+                    continue
+                path = os.path.join(self.storage_dir, name)
+                try:
+                    if datetime.datetime.fromtimestamp(os.path.getmtime(path)) < cutoff:
+                        os.remove(path)
+                except OSError:
+                    continue
+        except OSError:
+            return 0
+        return 0
+
     def get_report(self, report_id):
         """Retrieve a shared report"""
         if not report_id or not _REPORT_ID_RE.match(str(report_id)):

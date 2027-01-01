@@ -3,9 +3,18 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  lint:
+    name: Lint (correctness only)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -13,12 +22,74 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Compile every module
+        run: python -m py_compile *.py
+      - name: Ruff (syntax + undefined names)
+        run: ruff check .
+
+  test:
+    name: Tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
-      - name: Compile all modules
-        run: python -m py_compile *.py
-      - name: Run regression suite
-        run: pytest -q
+      - name: Run suite with coverage
+        run: pytest -q --cov=. --cov-report=term-missing
+      - name: Upload coverage artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py${{ matrix.python-version }}
+          path: .coverage
+          if-no-files-found: ignore
+
+  extension:
+    name: Extension (node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate manifest JSON
+        run: node -e "JSON.parse(require('fs').readFileSync('browser-extension/manifest.json','utf8'))"
+      - name: Offline heuristics + UI contract
+        run: node --test browser-extension/tests/*.test.js
+
+  blue-team-contract:
+    name: Blue-team contract (no offensive capability)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Enforce capability + privacy invariants
+        run: pytest -q tests/test_no_offensive_capability.py -v
+
+  dependency-audit:
+    name: Dependency audit (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pip-audit
+      - run: pip-audit -r requirements.txt --desc || true

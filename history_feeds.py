@@ -64,6 +64,12 @@ class ScanHistory:
             'risk_level': result.get('risk_level', 'unknown'),
             'findings_count': len(result.get('reasons', result.get('risk_factors', []))),
             'summary': result.get('summary', result.get('advice', ''))[:200],
+            # Stable evidence codes make verdicts reviewable and let the quality
+            # report show which detectors actually fire (see quality.py).
+            'evidence_codes': sorted({
+                str(e.get('code')) for e in (result.get('evidence') or [])
+                if isinstance(e, dict) and e.get('code')
+            })[:12],
             'owner': owner,
         }
 

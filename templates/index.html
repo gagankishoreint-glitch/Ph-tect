@@ -67,6 +67,9 @@
     <button class="tab" data-tab="attachment">
       <span class="tab-icon">📎</span><span class="tab-text">Attachment</span>
     </button>
+    <button class="tab" data-tab="soc">
+      <span class="tab-icon">🗂️</span><span class="tab-text">SOC</span>
+    </button>
   </div>
 
   <!-- ═══════════════════════════════════════════════════════
@@ -230,6 +233,8 @@
           <button class="btn btn-primary btn-sm" onclick="downloadPrevention('dns-sinkhole','phtect_dns_sinkhole.txt')">🛡️ DNS Blocklist</button>
           <button class="btn btn-primary btn-sm" onclick="downloadPrevention('snort-rules','phtect_suricata.rules')">🛡️ IDS Rules</button>
           <button class="btn btn-primary btn-sm" onclick="downloadPrevention('browser-blocklist','phtect_browser_blocklist.json')">🛡️ Browser Block</button>
+          <button class="btn btn-primary btn-sm" onclick="downloadPrevention('sigma-rules','phtect_sigma.yml')">🧭 Sigma</button>
+          <button class="btn btn-primary btn-sm" onclick="downloadPrevention('yara-rules','phtect_indicators.yar')">🧬 YARA</button>
           <button class="btn btn-secondary btn-sm" onclick="downloadPrevention('stix','phtect_stix_bundle.json')">STIX</button>
         </div>
 
@@ -466,6 +471,50 @@ To get headers:
     </div>
 
   </div>
+  <!-- ═══════════════════════════════════════════════════════
+       SOC TAB — case files, quality metrics, detection content
+  ═══════════════════════════════════════════════════════ -->
+  <div class="tab-content" id="soc-tab">
+
+    <div class="card">
+      <div class="card-head"><span class="card-head-icon">🗂️</span><div>
+        <h2>Case Files</h2><p>Every high-risk scan becomes a case you can act on, annotate and hand over</p></div></div>
+      <div class="card-body">
+        <div class="btn-row">
+          <button class="btn btn-secondary" onclick="loadSoc()">🔄 Refresh</button>
+        </div>
+        <div id="caseList" class="history-list"><div class="empty">No cases yet — scan something risky</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-head-icon">📈</span><div>
+        <h2>Detection Quality</h2><p>Analyst agreement, verdict mix and which detectors actually fire</p></div></div>
+      <div class="card-body">
+        <div id="qualityPanel"><div class="empty">Load to see metrics</div></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span class="card-head-icon">🧰</span><div>
+        <h2>Detection Content</h2><p>Export the same indicators to every enforcement point you own</p></div></div>
+      <div class="card-body">
+        <div class="btn-row" style="flex-wrap:wrap;gap:8px">
+          <button class="btn btn-primary btn-sm" onclick="downloadDetection('sigma-rules','phtect_sigma.yml')">🧭 Sigma</button>
+          <button class="btn btn-primary btn-sm" onclick="downloadDetection('yara-rules','phtect_indicators.yar')">🧬 YARA</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('snort-rules','phtect_suricata.rules')">🎯 Suricata</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('dns-sinkhole','phtect_dns_sinkhole.txt')">🕳️ DNS sinkhole</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('hosts-blocklist','hosts_blocklist.txt')">🖥️ Hosts</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('firewall-rules','block_threats_iptables.sh')">🧱 iptables</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('browser-blocklist','phtect_browser_blocklist.json')">🌐 Browser DNR</button>
+          <button class="btn btn-secondary btn-sm" onclick="downloadDetection('stix','phtect_stix_bundle.json')">📦 STIX 2.1</button>
+        </div>
+        <div id="detectionStatus" class="webhook-note"></div>
+      </div>
+    </div>
+
+  </div>
+
   <!-- ═══════════════════════════════════════════════════════
        ATTACHMENT TAB
   ═══════════════════════════════════════════════════════ -->
